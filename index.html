@@ -46,6 +46,13 @@ label .inp,label select,label textarea{margin-top:4px}
 .btn:disabled{opacity:.5;cursor:not-allowed}
 .btn.ghost{background:#fff;color:var(--pri);border:1px solid var(--pri)}
 .btn.ghost-w{background:transparent;color:#fff;border:1px solid #fff}
+.sig-pad{width:100%;border:2px dashed #94a3b8;border-radius:10px;background:#fff;touch-action:none;cursor:crosshair;display:block;margin-bottom:8px}
+.sig-prev{border:1px solid var(--bd);border-radius:10px;min-height:90px;display:grid;place-items:center;background:#fff;padding:8px}
+.sig-prev img{max-height:110px;max-width:100%}
+.sig-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
+.sig-box{border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center;min-height:130px}
+.sig-box img{max-height:60px;max-width:100%;display:block;margin:6px auto}
+.pr-sig{max-height:60px;max-width:170px}
 .btn.danger{background:var(--bad)}
 .btn.sm{padding:5px 10px;font-size:.85rem;font-weight:500}
 .btn.cam{background:#0369a1}
@@ -144,7 +151,7 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
 <div id="appView" hidden>
   <header class="top">
     <div class="brand">💊 نظام المخازن البيطرية</div>
-    <div class="who"><b id="uName"></b><small id="uStore"></small><button class="btn sm ghost-w" id="btnOut">خروج</button></div>
+    <div class="who"><b id="uName"></b><small id="uStore"></small><button class="btn sm ghost-w" id="btnSig">✍️ توقيعي</button><button class="btn sm ghost-w" id="btnOut">خروج</button></div>
   </header>
   <nav id="nav"></nav>
   <main id="main"></main>
@@ -506,7 +513,7 @@ function buildNav(){
   const allowed = PAGES.filter(p => p.roles.includes(role()));
   $('#nav').innerHTML = allowed.map(p => `<button data-page="${p.id}">${p.t}</button>`).join('');
   $('#nav').onclick = e => { const b = e.target.closest('[data-page]'); if (b) go(b.dataset.page); };
-  go(allowed[0]?.id);
+  return go(allowed[0]?.id);
 }
 async function go(id){
   const p = PAGES.find(x => x.id === id); if (!p) return;
@@ -658,8 +665,8 @@ async function pageDispatch(){
     S.cart = []; drawCart(); $('#dNote').value = '';
     toast('تم اعتماد إذن الصرف رقم ' + res.no);
     $('#dDone').innerHTML = `<div class="success">✅ تم إنشاء إذن الصرف رقم <b>${res.no}</b> إلى «${esc(storeName(to))}». حالته «قيد التسليم» إلى أن يؤكد المخزن الفرعي الاستلام.
-      <div class="row-end"><button class="btn" id="dPrint">🖨️ طباعة الإذن</button></div></div>`;
-    $('#dPrint').onclick = async () => { const s = await getDoc(doc(db, 'transfers', res.id)); printTransfer({ id:s.id, ...s.data() }); };
+      <div class="row-end"><button class="btn" id="dPrint">✍️ توقيع وطباعة الإذن</button></div></div>`;
+    $('#dPrint').onclick = async () => { const s = await getDoc(doc(db, 'transfers', res.id)); viewTransfer({ id:s.id, ...s.data() }); };
   });
 }
 
@@ -737,7 +744,9 @@ function openReceive(t, st){
       for (const l of lines) if (l.rq > 0) addMove(tx, { type:'transfer_in', storeId:st.id, storeName:st.name, fromStoreId:t.fromStoreId, itemId:l.itemId, itemName:l.itemName, batch:l.batch, expiry:l.expiry, qty:l.rq, refNo:t.no });
     });
     toast('تم تأكيد الاستلام وإضافة الأصناف إلى رصيد المخزن');
-    go('incoming');
+    await go('incoming');
+    const s = await getDoc(doc(db, 'transfers', t.id));
+    viewTransfer({ id:s.id, ...s.data() });
   });
 }
 
@@ -830,9 +839,102 @@ function viewTransfer(t){
     ${(t.lines || []).map(l => `<tr class="${l.receivedQty != null && l.receivedQty !== l.qty ? 'row-diff' : ''}"><td>${esc(l.itemName)}</td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td><td class="num">${l.qty}</td><td class="num">${l.receivedQty ?? '—'}</td></tr>`).join('')}
     </tbody></table></div>
     ${t.note ? `<p><b>ملاحظات الصرف:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
+    <h4 style="margin:14px 0 8px">✍️ التوقيعات</h4>
+    <div class="sig-grid">${Object.entries(SIG_SLOTS).map(([k,label]) => { const s = (t.signatures || {})[k]; return `<div class="sig-box"><div class="muted">${label}</div>
+      ${s ? `${sigImg(s.img)}<div><b>${esc(s.name)}</b><br><small class="muted">${fmtTs(s.at)}</small></div>`
+          : canSign(t, k) ? `<button class="btn sm" data-sign="${k}" style="margin-top:20px">✍️ توقيع</button>` : '<div class="muted" style="margin-top:20px">لم يُوقّع بعد</div>'}</div>`; }).join('')}</div>
     <div class="row-end"><button class="btn ghost" id="vClose">إغلاق</button><button class="btn" id="vPrint">🖨️ طباعة</button></div>`);
   $('#vClose').onclick = closeModal;
   $('#vPrint').onclick = () => printTransfer(t);
+  $$('[data-sign]', $('#modalBody')).forEach(b => b.onclick = () => busy(b, async () => { if (await signTransfer(t, b.dataset.sign)) viewTransfer(t); }));
+}
+
+/* ---------- التوقيع الإلكتروني ---------- */
+const SIG_SLOTS = { sender:'أمين المخزن المركزي (المُسلِّم)', receiver:'أمين المخزن الفرعي (المُستلِم)', approver:'اعتماد رئيس القسم' };
+function sigImg(url, cls=''){
+  return /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(url || '') ? `<img src="${url}" class="${cls}" alt="توقيع">` : '';
+}
+function canSign(t, slot){
+  if ((t.signatures || {})[slot]) return false;
+  if (slot === 'sender') return ['admin','central'].includes(role()) && myStoreId() === t.fromStoreId;
+  if (slot === 'receiver') return role() === 'sub' && myStoreId() === t.toStoreId && t.status !== 'pending';
+  if (slot === 'approver') return role() === 'admin';
+  return false;
+}
+async function signTransfer(t, slot){
+  if (!S.profile.signature){ toast('لم تُضف توقيعك بعد. أضفه أولاً ثم وقّع الإذن.', 'err'); signatureModal(false); return false; }
+  if (!confirm(`سيُدرج توقيعك على الإذن رقم ${t.no} بصفة: ${SIG_SLOTS[slot]}.\nلا يمكن التراجع عن التوقيع. متابعة؟`)) return false;
+  const ref = doc(db, 'transfers', t.id);
+  const sig = await runTransaction(db, async tx => {
+    const s = await tx.get(ref);
+    if (s.data()?.signatures?.[slot]) throw new Error('تم توقيع هذا الحقل مسبقاً');
+    const v = { uid:S.user.uid, name:S.profile.name || '', img:S.profile.signature, at:serverTimestamp() };
+    tx.update(ref, { [`signatures.${slot}`]: v });
+    return v;
+  });
+  t.signatures = { ...(t.signatures || {}), [slot]: { ...sig, at:new Date() } };
+  toast('تم توقيع الإذن ✔');
+  return true;
+}
+/* تنظيف صورة التوقيع: قص الفراغ وإزالة الخلفية البيضاء وتصغيرها */
+function cleanSignature(src){
+  const w = src.naturalWidth || src.width, h = src.naturalHeight || src.height;
+  const sc = Math.min(1, 1200 / Math.max(w, h));
+  const c = document.createElement('canvas'); c.width = Math.round(w * sc); c.height = Math.round(h * sc);
+  const x = c.getContext('2d'); x.drawImage(src, 0, 0, c.width, c.height);
+  const d = x.getImageData(0, 0, c.width, c.height), p = d.data;
+  let minX = c.width, minY = c.height, maxX = -1, maxY = -1;
+  for (let i = 0; i < p.length; i += 4){
+    const lum = p[i] * 0.299 + p[i+1] * 0.587 + p[i+2] * 0.114;
+    const a = Math.round(p[i+3] * Math.max(0, Math.min(1, (200 - lum) / 70)));
+    p[i+3] = a;
+    if (a > 40){ const px = (i / 4) % c.width, py = Math.floor(i / 4 / c.width); if (px < minX) minX = px; if (px > maxX) maxX = px; if (py < minY) minY = py; if (py > maxY) maxY = py; }
+  }
+  if (maxX < 0) return null;
+  x.putImageData(d, 0, 0);
+  const pad = 8; minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad); maxX = Math.min(c.width - 1, maxX + pad); maxY = Math.min(c.height - 1, maxY + pad);
+  const cw = maxX - minX + 1, ch = maxY - minY + 1, k = Math.min(1, 450 / cw, 160 / ch);
+  const o = document.createElement('canvas'); o.width = Math.round(cw * k); o.height = Math.round(ch * k);
+  o.getContext('2d').drawImage(c, minX, minY, cw, ch, 0, 0, o.width, o.height);
+  return o.toDataURL('image/png');
+}
+function signatureModal(firstTime){
+  let pending = null;
+  openModal(`<h3>✍️ توقيعي الإلكتروني</h3>
+    ${firstTime ? '<p class="badge warn">لم تُضف توقيعك بعد. أضفه الآن لتتمكن من توقيع أذونات الصرف.</p>' : ''}
+    <p class="muted">ارفع صورة لتوقيعك على ورقة بيضاء (يُفضّل بقلم أزرق أو أسود)، أو ارسمه مباشرة بالإصبع أو الفأرة. تُزال الخلفية البيضاء تلقائياً.</p>
+    <div class="row"><button class="btn sm" data-sg="up">📷 رفع صورة</button><button class="btn sm ghost" data-sg="draw">🖊️ رسم التوقيع</button></div>
+    <div id="sgUp" style="margin-top:10px"><input type="file" id="sgFile" accept="image/*" class="inp"></div>
+    <div id="sgDraw" hidden style="margin-top:10px"><canvas id="sgPad" width="600" height="220" class="sig-pad"></canvas>
+      <div class="row"><button class="btn sm ghost" id="sgClr">مسح</button><button class="btn sm" id="sgUse">اعتماد الرسم</button></div></div>
+    <h4 style="margin:12px 0 6px">المعاينة</h4>
+    <div class="sig-prev" id="sgPrev">${sigImg(S.profile.signature) || '<span class="muted">لا يوجد توقيع محفوظ</span>'}</div>
+    <div class="row-end"><button class="btn ghost" id="sgClose">${firstTime ? 'لاحقاً' : 'إغلاق'}</button><button class="btn" id="sgSave" disabled>حفظ التوقيع</button></div>`);
+  const setPrev = url => { if (!url) return toast('لم يُعثر على توقيع واضح في الصورة', 'err'); pending = url; $('#sgPrev').innerHTML = sigImg(url); $('#sgSave').disabled = false; };
+  $$('[data-sg]', $('#modalBody')).forEach(b => b.onclick = () => {
+    $('#sgUp').hidden = b.dataset.sg !== 'up'; $('#sgDraw').hidden = b.dataset.sg !== 'draw';
+    $$('[data-sg]', $('#modalBody')).forEach(x => x.classList.toggle('ghost', x !== b));
+  });
+  $('#sgFile').onchange = () => {
+    const f = $('#sgFile').files[0]; if (!f) return;
+    const img = new Image(); img.onload = () => { setPrev(cleanSignature(img)); URL.revokeObjectURL(img.src); };
+    img.onerror = () => toast('تعذر قراءة الصورة', 'err'); img.src = URL.createObjectURL(f);
+  };
+  const pad = $('#sgPad'), cx = pad.getContext('2d'); let drawing = false;
+  cx.lineWidth = 4; cx.lineCap = 'round'; cx.lineJoin = 'round'; cx.strokeStyle = '#0b2a6b';
+  const pos = e => { const r = pad.getBoundingClientRect(); return [(e.clientX - r.left) * pad.width / r.width, (e.clientY - r.top) * pad.height / r.height]; };
+  pad.onpointerdown = e => { drawing = true; pad.setPointerCapture(e.pointerId); cx.beginPath(); cx.moveTo(...pos(e)); };
+  pad.onpointermove = e => { if (drawing){ cx.lineTo(...pos(e)); cx.stroke(); } };
+  pad.onpointerup = pad.onpointercancel = () => drawing = false;
+  $('#sgClr').onclick = () => cx.clearRect(0, 0, pad.width, pad.height);
+  $('#sgUse').onclick = () => setPrev(cleanSignature(pad));
+  $('#sgClose').onclick = closeModal;
+  $('#sgSave').onclick = e => busy(e.target, async () => {
+    if (!pending) return;
+    if (pending.length > 300000) return toast('صورة التوقيع كبيرة جداً، جرّب صورة أوضح أو أصغر', 'err');
+    await updateDoc(doc(db, 'users', S.user.uid), { signature:pending, signatureAt:serverTimestamp() });
+    S.profile.signature = pending; closeModal(); toast('تم حفظ توقيعك ✔');
+  });
 }
 function printTransfer(t){
   const rows = (t.lines || []).map((l,i) => {
@@ -846,10 +948,9 @@ function printTransfer(t){
     <table class="pr-info"><tr><td><b>من:</b> ${esc(t.fromStoreName)}</td><td><b>إلى:</b> ${esc(t.toStoreName)}</td><td><b>الحالة:</b> ${st[0]}</td></tr></table>
     <table class="pr-tbl"><thead><tr><th>م</th><th>الصنف</th><th>الوحدة</th><th>رقم التشغيلة</th><th>تاريخ الانتهاء</th><th>الكمية المصروفة</th><th>الكمية المستلمة</th><th>ملاحظات</th></tr></thead><tbody>${rows}</tbody></table>
     ${t.note ? `<p><b>ملاحظات الصرف:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
-    <div class="pr-sign">
-      <div>أمين المخزن المركزي (المُسلِّم)<br>${esc(t.createdByName || '')}<br><br>التوقيع:</div>
-      <div>أمين المخزن الفرعي (المُستلِم)<br>${esc(t.receivedByName || '')}<br>${t.receivedAt ? fmtTs(t.receivedAt) : ''}<br>التوقيع:</div>
-      <div>اعتماد رئيس القسم<br><br><br>التوقيع:</div>
+    <div class="pr-sign">${Object.entries(SIG_SLOTS).map(([k,label]) => { const s = (t.signatures || {})[k];
+      const fallback = k === 'sender' ? t.createdByName : k === 'receiver' ? t.receivedByName : '';
+      return `<div>${label}<br>${s ? `${sigImg(s.img, 'pr-sig')}<br><b>${esc(s.name)}</b><br><small>وُقّع إلكترونياً: ${fmtTs(s.at)}</small>` : `<br>${esc(fallback || '')}<br><br>التوقيع:`}</div>`; }).join('')}
     </div></div>`;
   setTimeout(() => window.print(), 100);
 }
@@ -1156,6 +1257,7 @@ $('#lgBtn').onclick = async () => {
   } catch(e){ toast(authErr(e), 'err'); }
   btn.disabled = false;
 };
+$('#btnSig').onclick = () => signatureModal(false);
 $('#btnOut').onclick = () => { S.cart = []; S.recvLog = []; S.consLog = []; signOut(auth); };
 
 onAuthStateChanged(auth, async u => {
@@ -1178,7 +1280,8 @@ onAuthStateChanged(auth, async u => {
     }
     await Promise.all([loadStores(), loadItems()]);
     $('#uStore').textContent = (myStoreId() ? storeName(myStoreId()) + ' · ' : '') + (ROLE_LABEL[role()] || '');
-    buildNav();
+    await buildNav();
+    if (!S.profile.signature) signatureModal(true);
   } catch(e){
     console.error(e);
     $('#loginView').hidden = true; $('#appView').hidden = false;
