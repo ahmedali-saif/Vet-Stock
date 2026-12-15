@@ -164,20 +164,20 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, collection, query, where, orderBy, limit, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, collection, query, where, orderBy, limit, runTransaction, serverTimestamp, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* =====================================================================
    1) إعدادات Firebase — انسخها من: Project settings > Your apps > Web app
    ===================================================================== */
 const firebaseConfig = {
-  apiKey: "AIzaSyDg8SX4aHOTu9f5n24U1hPzh8rhiACfdvo",
-  authDomain: "store-8e97f.firebaseapp.com",
-  projectId: "store-8e97f",
-  storageBucket: "store-8e97f.firebasestorage.app",
-  messagingSenderId: "551554210455",
-  appId: "1:551554210455:web:db5e21f2719392033467d2",
-  measurementId: "G-D89T883PVB"
+  apiKey: "PUT_YOUR_API_KEY",
+  authDomain: "PUT_YOUR_PROJECT_ID.firebaseapp.com",
+  projectId: "PUT_YOUR_PROJECT_ID",
+  storageBucket: "PUT_YOUR_PROJECT_ID.appspot.com",
+  messagingSenderId: "PUT_SENDER_ID",
+  appId: "PUT_APP_ID"
 };
+
 /* =====================================================================
    2) إعدادات عامة — عدّلها حسب حاجتك
    ===================================================================== */
@@ -958,22 +958,58 @@ async function pageItems(){
     <div class="card"><h3>إضافة صنف جديد</h3>
       <div class="grid"><label>اسم الصنف *<input id="nName" class="inp"></label><label>الوحدة<input id="nUnit" class="inp" placeholder="عبوة / قارورة / علبة"></label>
       <label>حد إعادة الطلب<input id="nMin" type="number" min="0" value="0" class="inp"></label><label>&nbsp;<button class="btn" id="nAdd" style="width:100%;margin-top:4px">➕ إضافة</button></label></div></div>
+    <div class="card"><h3>📂 استيراد أصناف من ملف CSV</h3>
+      <p class="muted">الأعمدة بالترتيب: الصنف، الفئة، الوحدة. يُتجاهل الصف الأول (العناوين)، ولا يُكرر أي صنف موجود مسبقاً بنفس الاسم.</p>
+      <div class="row"><input type="file" id="impFile" accept=".csv" class="inp" style="max-width:320px"><button class="btn" id="impBtn">⬆ استيراد</button></div>
+      <div id="impMsg"></div></div>
     <div class="card"><h3>قائمة الأصناف (<span id="itN"></span>)</h3>
       <input id="itQ" class="inp" placeholder="بحث باسم الصنف..." value="${esc(S.itemsFocus || '')}" style="margin-bottom:10px">
       <div id="itBody"></div></div>`;
   S.itemsFocus = '';
   const draw = () => {
     const q = $('#itQ').value.trim().toLowerCase();
-    const rows = S.items.filter(i => !q || (i.name || '').toLowerCase().includes(q));
+    const rows = S.items.filter(i => !q || (i.name || '').toLowerCase().includes(q) || (i.category || '').includes(q));
     $('#itN').textContent = S.items.length;
-    $('#itBody').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>الصنف</th><th>الوحدة</th><th class="num">حد الطلب</th><th>الباركودات المرتبطة</th><th></th></tr></thead><tbody>
-      ${rows.map(i => `<tr><td><b>${esc(i.name)}</b></td><td>${esc(i.unit || '')}</td><td class="num">${num(i.minQty)}</td>
+    $('#itBody').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>الصنف</th><th>الفئة</th><th>الوحدة</th><th class="num">حد الطلب</th><th>الباركودات المرتبطة</th><th></th></tr></thead><tbody>
+      ${rows.map(i => `<tr><td><b>${esc(i.name)}</b></td><td>${esc(i.category || '')}</td><td>${esc(i.unit || '')}</td><td class="num">${num(i.minQty)}</td>
         <td>${(byItem[i.id] || []).map(c => `<span class="bc">${esc(c)}<button data-unlink="${esc(c)}" title="فك الربط">×</button></span>`).join('') || '<span class="badge warn">بدون باركود</span>'}</td>
-        <td class="row"><button class="btn sm" data-link="${i.id}">＋ باركود</button><button class="btn sm ghost" data-edit="${i.id}">تعديل</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">لا توجد أصناف</td></tr>'}
+        <td class="row"><button class="btn sm" data-link="${i.id}">＋ باركود</button><button class="btn sm ghost" data-edit="${i.id}">تعديل</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">لا توجد أصناف</td></tr>'}
     </tbody></table></div>`;
   };
   draw();
   $('#itQ').oninput = draw;
+  $('#impBtn').onclick = e => busy(e.target, async () => {
+    const file = $('#impFile').files[0];
+    if (!file) return toast('اختر ملف CSV أولاً', 'err');
+    const text = (await file.text()).replace(/^﻿/, '');
+    const rows = []; let row = [], cell = '', inQ = false;
+    for (let i = 0; i < text.length; i++){
+      const ch = text[i];
+      if (inQ){ if (ch === '"' && text[i+1] === '"'){ cell += '"'; i++; } else if (ch === '"') inQ = false; else cell += ch; }
+      else if (ch === '"') inQ = true;
+      else if (ch === ','){ row.push(cell); cell = ''; }
+      else if (ch === '\n' || ch === '\r'){ if (ch === '\r' && text[i+1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += ch;
+    }
+    if (cell || row.length){ row.push(cell); rows.push(row); }
+    const have = new Set(S.items.map(i => (i.name || '').trim().toLowerCase()));
+    const add = [];
+    for (const r of rows.slice(1)){
+      const name = (r[0] || '').replace(/\s+/g, ' ').trim();
+      if (!name || have.has(name.toLowerCase())) continue;
+      have.add(name.toLowerCase());
+      add.push({ name, category:(r[1] || '').trim(), unit:(r[2] || '').trim(), minQty:0 });
+    }
+    if (!add.length) return toast('لا توجد أصناف جديدة للاستيراد', 'err');
+    if (!confirm(`استيراد ${add.length} صنف جديد؟`)) return;
+    for (let i = 0; i < add.length; i += 400){
+      const b = writeBatch(db);
+      add.slice(i, i + 400).forEach(d => b.set(doc(collection(db, 'items')), { ...d, createdAt:serverTimestamp() }));
+      await b.commit();
+    }
+    await loadItems(); draw();
+    $('#impMsg').innerHTML = `<div class="success">✅ تم استيراد ${add.length} صنف. اربط الباركود لكل صنف من زر «＋ باركود»، أو تلقائياً عند أول مسح.</div>`;
+  });
   $('#nAdd').onclick = e => busy(e.target, async () => {
     const name = $('#nName').value.trim();
     if (!name) return toast('اكتب اسم الصنف', 'err');
