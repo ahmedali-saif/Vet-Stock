@@ -537,6 +537,7 @@ const PAGES = [
   { id:'incoming',  t:'📦 الشحنات الواردة',         roles:['sub'],                   fn:() => pageIncoming() },
   { id:'consume',   t:'📤 صرف داخلي',             roles:['sub'],                   fn:() => pageConsume() },
   { id:'transfers', t:'🧾 أذونات الصرف',           roles:['admin','central','sub'], fn:() => pageTransfers() },
+  { id:'outlog',    t:'📋 سجل الصرف',             roles:['admin','central','sub'], fn:() => pageOutLog() },
   { id:'stock',     t:'📊 الأرصدة',               roles:['admin','central','sub'], fn:() => pageStock() },
   { id:'items',     t:'🏷️ الأصناف والباركود',      roles:['admin','central'],       fn:() => pageItems() },
   { id:'admin',     t:'⚙️ المخازن والمستخدمين',     roles:['admin'],                 fn:() => pageAdmin() },
@@ -1020,6 +1021,80 @@ function printTransfer(t){
       return `<div>${label}<br>${s ? `${sigImg(s.img, 'pr-sig')}<br><b>${esc(s.name)}</b><br><small>وُقّع إلكترونياً: ${fmtTs(s.at)}</small>` : `<br>${esc(fallback || '')}<br><br>التوقيع:`}</div>`; }).join('')}
     </div></div>`;
   setTimeout(() => window.print(), 100);
+}
+  /* ---------- 5-ب) سجل الصرف (دائم) ---------- */
+async function pageOutLog(){
+  const isSub = role() === 'sub';
+  if (isSub && !requireStore('sub')) return;
+  const TYPES = { transfer_out:'صرف لمخزن فرعي', consume:'صرف داخلي' };
+  const def = isSub ? myStoreId() : 'ALL';
+  const opts = (isSub ? [S.storesById[myStoreId()]] : S.stores).map(s => `<option value="${s.id}" ${s.id === def ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+  $('#main').innerHTML = `<div class="card"><h2>📋 سجل الصرف</h2>
+    <div class="grid">
+      <label>المخزن<select id="xlStore">${isSub ? '' : '<option value="ALL" selected>جميع المخازن</option>'}${opts}</select></label>
+      <label>نوع الصرف<select id="xlType"><option value="">الكل</option>${Object.entries(TYPES).map(([k,v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+      <label>من تاريخ<input id="xlFrom" type="date" class="inp"></label>
+      <label>إلى تاريخ<input id="xlTo" type="date" class="inp"></label>
+      <label>بحث<input id="xlQ" class="inp" placeholder="الصنف / التشغيلة / الجهة / رقم الإذن..."></label>
+      <label>طريقة العرض<select id="xlMode"><option value="det">تفصيلي</option><option value="sum">مجمّع حسب الصنف</option></select></label>
+      <label>&nbsp;<button class="btn ghost" id="xlCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
+    </div><div id="xlBody"><div class="loading">جارٍ التحميل...</div></div></div>`;
+  let all = [], view = [], sumRows = [];
+  const dest = m => m.type === 'transfer_out' ? `${storeName(m.toStoreId)}${m.refNo ? ' — إذن ' + m.refNo : ''}` : (m.note || '');
+  const draw = () => {
+    const ty = $('#xlType').value, f = $('#xlFrom').value, t = $('#xlTo').value, q = $('#xlQ').value.trim().toLowerCase(), mode = $('#xlMode').value;
+    view = all.filter(m => {
+      if (ty && m.type !== ty) return false;
+      const d = m.at?.toDate ? m.at.toDate().toLocaleDateString('en-CA') : '';
+      if (f && d < f) return false;
+      if (t && d > t) return false;
+      return !q || [m.itemName, m.batch, m.refNo, m.note, m.byName, storeName(m.toStoreId)].some(v => String(v || '').toLowerCase().includes(q));
+    });
+    const total = view.reduce((s,m) => s + Math.abs(num(m.qty)), 0);
+    const head = `<p class="muted">عدد العمليات: ${view.length} — إجمالي الوحدات المصروفة: <b>${total}</b></p>`;
+    if (!view.length){ $('#xlBody').innerHTML = '<p class="muted">لا توجد عمليات صرف مطابقة</p>'; return; }
+    if (mode === 'sum'){
+      const g = {};
+      for (const m of view){
+        const r = g[m.itemId] ||= { name:S.itemsById[m.itemId]?.name || m.itemName, unit:S.itemsById[m.itemId]?.unit || '', qty:0, n:0 };
+        r.qty += Math.abs(num(m.qty)); r.n++;
+      }
+      sumRows = Object.values(g).sort((a,b) => b.qty - a.qty);
+      $('#xlBody').innerHTML = head + `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>الصنف</th><th>الوحدة</th><th class="num">إجمالي المصروف</th><th class="num">عدد العمليات</th></tr></thead><tbody>
+        ${sumRows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.unit)}</td><td class="num"><b>${r.qty}</b></td><td class="num">${r.n}</td></tr>`).join('')}
+        </tbody></table></div>`;
+    } else {
+      $('#xlBody').innerHTML = head + `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>من مخزن</th><th>النوع</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>الجهة / المرجع</th><th>بواسطة</th></tr></thead><tbody>
+        ${view.map(m => `<tr><td>${fmtTs(m.at)}</td><td>${esc(m.storeName || storeName(m.storeId))}</td><td><span class="badge ${m.type === 'consume' ? 'warn' : 'info'}">${TYPES[m.type]}</span></td><td>${esc(m.itemName)}</td><td class="num"><b>${Math.abs(num(m.qty))}</b></td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(dest(m))}</td><td>${esc(m.byName || '')}</td></tr>`).join('')}
+        </tbody></table></div>`;
+    }
+  };
+  const load = async () => {
+    const sid = $('#xlStore').value;
+    $('#xlBody').innerHTML = '<div class="loading">جارٍ التحميل...</div>';
+    const qy = sid === 'ALL'
+      ? query(collection(db, 'movements'), where('type', 'in', Object.keys(TYPES)))
+      : query(collection(db, 'movements'), where('storeId', '==', sid));
+    const snap = await getDocs(qy);
+    all = snap.docs.map(d => ({ id:d.id, ...d.data() })).filter(m => TYPES[m.type]).sort((a,b) => tsMs(b.at) - tsMs(a.at));
+    draw();
+  };
+  $('#xlStore').onchange = () => load().catch(e => toast(errMsg(e), 'err'));
+  ['xlType','xlFrom','xlTo','xlQ','xlMode'].forEach(id => $('#' + id).addEventListener('input', draw));
+  $('#xlCsv').onclick = () => {
+    if (!view.length) return toast('لا توجد بيانات للتصدير', 'err');
+    const date = new Date().toISOString().slice(0,10);
+    if ($('#xlMode').value === 'sum'){
+      const rows = [['الصنف','الوحدة','إجمالي المصروف','عدد العمليات']];
+      sumRows.forEach(r => rows.push([r.name, r.unit, r.qty, r.n]));
+      downloadCSV(`سجل-الصرف-مجمع-${date}.csv`, rows);
+    } else {
+      const rows = [['التاريخ','من مخزن','النوع','الصنف','الكمية','التشغيلة','الانتهاء','الجهة / المرجع','بواسطة']];
+      view.forEach(m => rows.push([fmtTs(m.at), m.storeName || storeName(m.storeId), TYPES[m.type], m.itemName, Math.abs(num(m.qty)), m.batch, fmtExp(m.expiry), dest(m), m.byName]));
+      downloadCSV(`سجل-الصرف-${date}.csv`, rows);
+    }
+  };
+  await load();
 }
 
 /* ---------- 6) الأرصدة ---------- */
