@@ -217,7 +217,7 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 
 const S = { user:null, profile:null, stores:[], storesById:{}, items:[], itemsById:{}, cart:[], recvLog:[], consLog:[], page:'' };
-const ROLE_LABEL = { admin:'مدير النظام', central:'أمين المخزن المركزي', sub:'أمين مخزن فرعي', pending:'بانتظار التفعيل' };
+const ROLE_LABEL = { admin:'مدير النظام', central:'أمين المخزن المركزي', head:'رئيس القسم', sub:'أمين مخزن فرعي', pending:'بانتظار التفعيل' };
 const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'] };
 
 /* ---------- أدوات مساعدة ---------- */
@@ -532,13 +532,13 @@ function requireStore(type){
    ===================================================================== */
 const PAGES = [
   { id:'receive',   t:'📥 استلام من المورد',       roles:['admin','central'],       fn:() => pageReceive() },
-  { id:'recvlog',   t:'📒 سجل الاستلام',           roles:['admin','central'],       fn:() => pageRecvLog() },
+  { id:'recvlog',   t:'📒 سجل الاستلام',           roles:['admin','central','head'], fn:() => pageRecvLog() },
   { id:'dispatch',  t:'🚚 صرف لمخزن فرعي',        roles:['admin','central'],       fn:() => pageDispatch() },
   { id:'incoming',  t:'📦 الشحنات الواردة',         roles:['sub'],                   fn:() => pageIncoming() },
   { id:'consume',   t:'📤 صرف داخلي',             roles:['sub'],                   fn:() => pageConsume() },
-  { id:'transfers', t:'🧾 أذونات الصرف',           roles:['admin','central','sub'], fn:() => pageTransfers() },
-  { id:'outlog',    t:'📋 سجل الصرف',             roles:['admin','central','sub'], fn:() => pageOutLog() },
-  { id:'stock',     t:'📊 الأرصدة',               roles:['admin','central','sub'], fn:() => pageStock() },
+  { id:'transfers', t:'🧾 أذونات الصرف',           roles:['admin','central','sub','head'], fn:() => pageTransfers() },
+  { id:'outlog',    t:'📋 سجل الصرف',             roles:['admin','central','sub','head'], fn:() => pageOutLog() },
+  { id:'stock',     t:'📊 الأرصدة',               roles:['admin','central','sub','head'], fn:() => pageStock() },
   { id:'items',     t:'🏷️ الأصناف والباركود',      roles:['admin','central'],       fn:() => pageItems() },
   { id:'admin',     t:'⚙️ المخازن والمستخدمين',     roles:['admin'],                 fn:() => pageAdmin() },
 ];
@@ -610,7 +610,8 @@ async function pageReceive(){
 }
 /* ---------- 1-ب) سجل الاستلام من المورد (دائم) ---------- */
 async function pageRecvLog(){
-  const st = requireStore('central'); if (!st) return;
+  const st = role() === 'head' ? S.stores.find(s => s.type === 'central') : requireStore('central');
+  if (!st){ if (role() === 'head') $('#main').innerHTML = '<div class="card center"><h3>لا يوجد مخزن مركزي</h3></div>'; return; }
   const snap = await getDocs(query(collection(db, 'movements'), where('storeId', '==', st.id), where('type', '==', 'receive_supplier')));
   const all = snap.docs.map(d => ({ id:d.id, ...d.data() })).sort((a,b) => tsMs(b.at) - tsMs(a.at));
   $('#main').innerHTML = `<div class="card"><h2>📒 سجل الاستلام من المورد — ${esc(st.name)}</h2>
@@ -949,7 +950,7 @@ function canSign(t, slot){
   if ((t.signatures || {})[slot]) return false;
   if (slot === 'sender') return ['admin','central'].includes(role()) && myStoreId() === t.fromStoreId;
   if (slot === 'receiver') return role() === 'sub' && myStoreId() === t.toStoreId && t.status !== 'pending';
-  if (slot === 'approver') return role() === 'admin';
+  if (slot === 'approver') return ['head','admin'].includes(role());
   return false;
 }
 async function signTransfer(t, slot){
@@ -1475,6 +1476,7 @@ async function pageAdmin(){
       if (r === 'sub' && st?.type !== 'sub') return toast('أمين المخزن الفرعي يجب ربطه بمخزن فرعي', 'err');
       if (r === 'central' && st?.type !== 'central') return toast('أمين المخزن المركزي يجب ربطه بالمخزن المركزي', 'err');
       if (r === 'admin' && sid && st?.type !== 'central') return toast('مدير النظام يُربط بالمخزن المركزي أو بدون مخزن', 'err');
+      if (r === 'head' && sid) return toast('رئيس القسم لا يُربط بمخزن، اختر «— بدون —»', 'err');
       await busy(sv, async () => {
         await updateDoc(doc(db, 'users', uid), { role:r, storeId:sid || '' });
         toast('تم حفظ الصلاحية');
