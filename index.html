@@ -346,6 +346,24 @@ async function closeCamera(){
   $('#camModal').hidden = true;
 }
 $('#camClose').onclick = closeCamera;
+  
+/* ---------- منع الخروج من الصفحة (زر الرجوع في الهاتف + الإغلاق/التحديث) ---------- */
+const isActive = () => S.profile?.role && S.profile.role !== 'pending';
+let guarded = false;
+const armGuard = () => { if (!guarded && isActive()){ history.pushState({ guard:true }, ''); guarded = true; } };
+['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, armGuard, true));
+window.addEventListener('popstate', async () => {
+  if (!guarded) return;
+  guarded = false;
+  if (!$('#camModal').hidden){ await closeCamera(); armGuard(); return; }
+  if (!$('#modal').hidden){ closeModal(); armGuard(); return; }
+  if (confirm('هل تريد الخروج من نظام المخازن؟\nأي بيانات غير محفوظة ستضيع.')){ S.allowLeave = true; history.back(); }
+  else armGuard();
+});
+window.addEventListener('beforeunload', e => {
+  if (S.allowLeave || !isActive()) return;
+  e.preventDefault(); e.returnValue = '';
+});
 
 /* ---------- صندوق المسح ---------- */
 function scanBoxHTML(id, ph='امسح الباركود هنا بالقارئ...'){
@@ -1326,7 +1344,7 @@ async function pageAdmin(){
       await busy(sv, async () => {
         await updateDoc(doc(db, 'users', uid), { role:r, storeId:sid || '' });
         toast('تم حفظ الصلاحية');
-        if (uid === S.user.uid) setTimeout(() => location.reload(), 700);
+        if (uid === S.user.uid) setTimeout(() => { S.allowLeave = true; location.reload(); }, 700);
       });
     }
   };
