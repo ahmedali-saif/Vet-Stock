@@ -351,7 +351,7 @@ $('#camClose').onclick = closeCamera;
 const isActive = () => S.profile?.role && S.profile.role !== 'pending';
 let guarded = false;
 const armGuard = () => { if (!guarded && isActive()){ history.pushState({ guard:true }, ''); guarded = true; } };
-['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, armGuard, true));
+['pointerup', 'touchend', 'click', 'keydown'].forEach(ev => document.addEventListener(ev, armGuard, true));
 window.addEventListener('popstate', async () => {
   if (!guarded) return;
   guarded = false;
