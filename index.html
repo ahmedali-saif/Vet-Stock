@@ -532,6 +532,7 @@ function requireStore(type){
    ===================================================================== */
 const PAGES = [
   { id:'receive',   t:'📥 استلام من المورد',       roles:['admin','central'],       fn:() => pageReceive() },
+  { id:'recvlog',   t:'📒 سجل الاستلام',           roles:['admin','central'],       fn:() => pageRecvLog() },
   { id:'dispatch',  t:'🚚 صرف لمخزن فرعي',        roles:['admin','central'],       fn:() => pageDispatch() },
   { id:'incoming',  t:'📦 الشحنات الواردة',         roles:['sub'],                   fn:() => pageIncoming() },
   { id:'consume',   t:'📤 صرف داخلي',             roles:['sub'],                   fn:() => pageConsume() },
@@ -606,7 +607,42 @@ async function pageReceive(){
   bindScan('rScan', async raw => { const r = await resolveScan(raw); if (r) await showForm(r.item, r.parsed); },
     async () => { const it = await pickItemModal(); if (it) await showForm(it); });
 }
-
+/* ---------- 1-ب) سجل الاستلام من المورد (دائم) ---------- */
+async function pageRecvLog(){
+  const st = requireStore('central'); if (!st) return;
+  const snap = await getDocs(query(collection(db, 'movements'), where('storeId', '==', st.id), where('type', '==', 'receive_supplier')));
+  const all = snap.docs.map(d => ({ id:d.id, ...d.data() })).sort((a,b) => tsMs(b.at) - tsMs(a.at));
+  $('#main').innerHTML = `<div class="card"><h2>📒 سجل الاستلام من المورد — ${esc(st.name)}</h2>
+    <div class="grid">
+      <label>من تاريخ<input id="rlFrom" type="date" class="inp"></label>
+      <label>إلى تاريخ<input id="rlTo" type="date" class="inp"></label>
+      <label>بحث<input id="rlQ" class="inp" placeholder="الصنف / التشغيلة / المورد / المستلم..."></label>
+      <label>&nbsp;<button class="btn ghost" id="rlCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
+    </div><div id="rlBody"></div></div>`;
+  let view = [];
+  const draw = () => {
+    const q = $('#rlQ').value.trim().toLowerCase(), f = $('#rlFrom').value, t = $('#rlTo').value;
+    view = all.filter(m => {
+      const d = m.at?.toDate ? m.at.toDate().toLocaleDateString('en-CA') : '';
+      if (f && d < f) return false;
+      if (t && d > t) return false;
+      return !q || [m.itemName, m.batch, m.refNo, m.byName].some(v => String(v || '').toLowerCase().includes(q));
+    });
+    const total = view.reduce((s,m) => s + num(m.qty), 0);
+    $('#rlBody').innerHTML = view.length ? `<p class="muted">عدد العمليات: ${view.length} — إجمالي الوحدات: ${total}</p>
+      <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th>بواسطة</th></tr></thead><tbody>
+      ${view.map(m => `<tr><td>${fmtTs(m.at)}</td><td>${esc(m.itemName)}</td><td class="num">${num(m.qty)}</td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(m.refNo || '')}</td><td>${esc(m.byName || '')}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">لا توجد عمليات استلام مطابقة</p>';
+  };
+  draw();
+  ['rlFrom','rlTo','rlQ'].forEach(id => $('#' + id).addEventListener('input', draw));
+  $('#rlCsv').onclick = () => {
+    if (!view.length) return toast('لا توجد بيانات للتصدير', 'err');
+    const rows = [['التاريخ','الصنف','الكمية','التشغيلة','الانتهاء','المورد/المستند','بواسطة']];
+    view.forEach(m => rows.push([fmtTs(m.at), m.itemName, num(m.qty), m.batch, fmtExp(m.expiry), m.refNo, m.byName]));
+    downloadCSV(`سجل-الاستلام-${new Date().toISOString().slice(0,10)}.csv`, rows);
+  };
+}
 /* ---------- 2) صرف لمخزن فرعي (المخزن المركزي) ---------- */
 async function pageDispatch(){
   const st = requireStore('central'); if (!st) return;
