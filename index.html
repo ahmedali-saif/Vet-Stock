@@ -784,7 +784,7 @@ function openReceive(t, st){
   const draw = () => {
     const okN = lines.filter(l => l.ok).length;
     $('#iProg').innerHTML = `<div>تم تأكيد <b>${okN}</b> من <b>${lines.length}</b> بند</div><div class="progress"><div style="width:${okN / lines.length * 100}%"></div></div>`;
-    $('#iLines').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>الحالة</th><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">المرسل</th><th class="num">المستلم فعلياً</th><th>تأكيد يدوي</th></tr></thead><tbody>
+    $('#iLines').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>الحالة</th><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">المرسل</th><th class="num">المستلم فعلياً</th><th><label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer;white-space:nowrap"><input type="checkbox" id="iAll" ${lines.every(l => l.ok) ? 'checked' : ''}> تحديد الكل</label></th></tr></thead><tbody>
       ${lines.map((l,i) => `<tr class="${!l.ok ? '' : l.rq !== l.qty ? 'row-diff' : 'row-ok'}">
         <td>${l.ok ? (l.rq !== l.qty ? '⚠️' : '✅') : '⏳'}</td><td>${esc(l.itemName)} <small class="muted">${esc(l.unit || '')}</small></td>
         <td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td><td class="num"><b>${l.qty}</b></td>
@@ -795,6 +795,7 @@ function openReceive(t, st){
   draw();
   $('#iLines').addEventListener('change', e => {
     const r = e.target.closest('[data-rq]'), c = e.target.closest('[data-ok]');
+    if (e.target.id === 'iAll'){ lines.forEach(l => l.ok = e.target.checked); draw(); return; }
     if (r){ const l = lines[+r.dataset.rq]; l.rq = Math.max(0, Math.min(l.qty, Math.floor(num(r.value)))); draw(); }
     if (c){ lines[+c.dataset.ok].ok = c.checked; draw(); }
   });
