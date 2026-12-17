@@ -665,11 +665,34 @@ async function pageDispatch(){
   const usedMap = () => S.cart.reduce((m,l) => (m[l.lotId] = (m[l.lotId] || 0) + l.qty, m), {});
   const drawCart = () => {
     $('#dCart').innerHTML = S.cart.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">الكمية</th><th></th></tr></thead><tbody>
-      ${S.cart.map((l,i) => `<tr><td>${i+1}</td><td>${esc(l.itemName)} <small class="muted">${esc(l.unit || '')}</small></td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)} ${expBadge(l.expiry)}</td><td class="num"><b>${l.qty}</b></td><td><button class="btn sm danger" data-del="${i}">حذف</button></td></tr>`).join('')}
+      ${S.cart.map((l,i) => `<tr><td>${i+1}</td><td>${esc(l.itemName)} <small class="muted">${esc(l.unit || '')}</small></td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)} ${expBadge(l.expiry)}</td><td class="num"><b>${l.qty}</b></td><td class="row"><button class="btn sm ghost" data-edq="${i}">تعديل</button><button class="btn sm danger" data-del="${i}">حذف</button></td></tr>`).join('')}
     </tbody></table></div><p class="muted">عدد البنود: ${S.cart.length} — إجمالي الوحدات: ${S.cart.reduce((s,l) => s + l.qty, 0)}</p>` : '<p class="muted">القائمة فارغة. امسح الأصناف لإضافتها.</p>';
   };
   drawCart();
-  $('#dCart').onclick = e => { const b = e.target.closest('[data-del]'); if (b){ S.cart.splice(+b.dataset.del, 1); drawCart(); } };
+  $('#dCart').onclick = async e => {
+    const b = e.target.closest('[data-del]'), ed = e.target.closest('[data-edq]');
+    if (b){ S.cart.splice(+b.dataset.del, 1); drawCart(); }
+    if (ed){
+      const i = +ed.dataset.edq, l = S.cart[i]; if (!l) return;
+      let max = 0;
+      try { const s = await getDoc(doc(db, 'lots', l.lotId)); max = s.exists() ? num(s.data().qty) : 0; }
+      catch(err){ return toast(errMsg(err), 'err'); }
+      openModal(`<h3>تعديل كمية البند</h3>
+        <p><b>${esc(l.itemName)}</b> <small class="muted">${esc(l.unit || '')}</small><br>
+        <span class="muted">التشغيلة: ${esc(l.batch || '—')} — الانتهاء: ${fmtExp(l.expiry)} — المتوفر في هذه التشغيلة: <b>${max}</b></span></p>
+        <label>الكمية الجديدة<input id="eqQty" type="number" min="1" max="${max}" class="inp big" value="${l.qty}"></label>
+        <div class="row-end"><button class="btn ghost" id="eqCancel">إلغاء</button><button class="btn" id="eqSave">حفظ</button></div>`);
+      $('#eqQty').focus(); $('#eqQty').select();
+      $('#eqQty').addEventListener('keydown', ev => { if (ev.key === 'Enter') $('#eqSave').click(); });
+      $('#eqCancel').onclick = closeModal;
+      $('#eqSave').onclick = () => {
+        const q = num($('#eqQty').value);
+        if (q <= 0 || !Number.isInteger(q)) return toast('أدخل كمية صحيحة', 'err');
+        if (q > max) return toast(`الكمية أكبر من المتوفر في هذه التشغيلة (${max})`, 'err');
+        l.qty = q; closeModal(); drawCart(); toast('تم تعديل الكمية');
+      };
+    }
+  };
   $('#dClear').onclick = () => { if (S.cart.length && confirm('تفريغ قائمة الصرف؟')){ S.cart = []; drawCart(); } };
 
   const showItem = async item => {
