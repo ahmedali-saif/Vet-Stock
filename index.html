@@ -225,7 +225,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
-const S = { user:null, profile:null, stores:[], storesById:{}, items:[], itemsById:{}, cart:[], recvLog:[], consLog:[], page:'' };
+const S = { user:null, profile:null, stores:[], storesById:{}, items:[], itemsById:{}, cart:[], recvCart:[], recvLog:[], consLog:[], page:'' };
 const ROLE_LABEL = { admin:'مدير النظام', central:'أمين المخزن المركزي', head:'رئيس القسم', sub:'أمين مخزن فرعي', pending:'بانتظار التفعيل' };
 const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'], external:['صرف خارجي','info'] };
 /* الصرف الداخلي: جهات غير المخازن الفرعية */
@@ -608,7 +608,57 @@ async function pageReceive(){
       ${scanBoxHTML('rScan')}
       <div id="rForm"></div>
     </div>
-    <div class="card"><h3>المستلم في هذه الجلسة</h3><div id="rLog"></div></div>`;
+    <div class="card"><h3>📝 قائمة الاستلام — للمراجعة قبل الاعتماد</h3><div id="rCart"></div>
+      <div class="row-end"><button class="btn ghost" id="rClear">تفريغ القائمة</button><button class="btn" id="rCommit">✔ اعتماد الاستلام</button></div></div>
+    <div class="card"><h3>ما تم اعتماده في هذه الجلسة</h3><div id="rLog"></div></div>`;
+  /* قائمة المراجعة: لا يدخل شيء إلى الرصيد قبل الاعتماد */
+  const drawCart = () => {
+    $('#rCart').innerHTML = S.recvCart.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th></th></tr></thead><tbody>
+      ${S.recvCart.map((l,i) => `<tr><td>${i+1}</td><td>${esc(l.name)} <small class="muted">${esc(l.unit)}</small></td><td class="num"><b>${l.qty}</b></td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)} ${expBadge(l.expiry)}</td><td>${esc(l.ref)}</td>
+        <td class="row"><button class="btn sm ghost" data-rce="${i}">تعديل</button><button class="btn sm danger" data-rcd="${i}">حذف</button></td></tr>`).join('')}
+    </tbody></table></div><p class="muted">عدد البنود: ${S.recvCart.length} — إجمالي الوحدات: ${S.recvCart.reduce((s,l) => s + l.qty, 0)}</p>` : '<p class="muted">القائمة فارغة. امسح الأصناف لإضافتها.</p>';
+  };
+  drawCart();
+  $('#rCart').onclick = e => {
+    const d = e.target.closest('[data-rcd]'), ed = e.target.closest('[data-rce]');
+    if (d){ S.recvCart.splice(+d.dataset.rcd, 1); drawCart(); return; }
+    const l = ed && S.recvCart[+ed.dataset.rce]; if (!l) return;
+    openModal(`<h3>تعديل بند «${esc(l.name)}»</h3>
+      <div class="grid">
+        <label>الكمية *<input id="rcQty" type="number" min="1" class="inp big" value="${l.qty}"></label>
+        <label>تاريخ الانتهاء *<input id="rcExp" type="date" class="inp df" placeholder="يوم / شهر / سنة" value="${esc(l.expiry)}"></label>
+        <label>رقم التشغيلة (Batch)<input id="rcBatch" class="inp" dir="ltr" value="${esc(l.batch)}"></label>
+        <label>المورد / رقم المستند<input id="rcRef" class="inp" value="${esc(l.ref)}"></label>
+      </div>
+      <div class="row-end"><button class="btn ghost" id="rcCancel">إلغاء</button><button class="btn" id="rcSave">حفظ</button></div>`);
+    $('#rcQty').focus(); $('#rcQty').select();
+    $('#rcCancel').onclick = closeModal;
+    $('#rcSave').onclick = async () => {
+      const nw = { qty:num($('#rcQty').value), expiry:$('#rcExp').value, batch:$('#rcBatch').value.trim(), ref:$('#rcRef').value.trim() };
+      if (nw.qty <= 0 || !Number.isInteger(nw.qty)) return toast('أدخل كمية صحيحة', 'err');
+      if (!nw.expiry) return toast('أدخل تاريخ الانتهاء', 'err');
+      if (daysTo(nw.expiry) < 0 && !await ask('تاريخ الانتهاء المدخل منتهٍ. هل تريد المتابعة؟')) return;
+      Object.assign(l, nw); closeModal(); drawCart(); toast('تم تعديل البند');
+    };
+  };
+  $('#rClear').onclick = async () => { if (S.recvCart.length && await ask('تفريغ قائمة الاستلام؟')){ S.recvCart = []; drawCart(); } };
+  $('#rCommit').onclick = e => busy(e.target, async () => {
+    if (!S.recvCart.length) return toast('قائمة الاستلام فارغة', 'err');
+    const cart = S.recvCart.map(l => ({ ...l }));
+    const total = cart.reduce((s,l) => s + l.qty, 0);
+    if (!await ask(`اعتماد استلام ${cart.length} بند بإجمالي ${total} وحدة؟\nستُضاف الكميات إلى رصيد «${st.name}».`)) return;
+    await runTransaction(db, async tx => {
+      const map = new Map();
+      for (const l of cart) lotChange(map, { storeId:st.id, itemId:l.itemId, itemName:l.name, unit:l.unit, batch:l.batch, expiry:l.expiry, delta:l.qty });
+      const cur = await readLots(tx, map);
+      writeLots(tx, map, cur);
+      for (const l of cart) addMove(tx, { type:'receive_supplier', storeId:st.id, storeName:st.name, itemId:l.itemId, itemName:l.name, batch:l.batch, expiry:l.expiry, qty:l.qty, refNo:l.ref });
+    });
+    S.recvCart = [];
+    S.recvLog.unshift(...cart.map(l => ({ ...l, at:new Date() })));
+    toast(`تم اعتماد استلام ${cart.length} بند`);
+    if ($('#rCart')){ drawCart(); drawLog(); }
+  });
   const drawLog = () => {
     $('#rLog').innerHTML = S.recvLog.length ? `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th></th></tr></thead><tbody>
       ${S.recvLog.map((r,i) => `<tr><td>${fmtTs(r.at)}</td><td>${esc(r.name)}</td><td class="num">${r.qty}</td><td>${esc(r.batch || '—')}</td><td>${fmtExp(r.expiry)}</td><td>${esc(r.ref || '')}</td>
@@ -669,7 +719,7 @@ async function pageReceive(){
         <label>رقم التشغيلة (Batch)<input id="rBatch" class="inp" dir="ltr" value="${esc(parsed.batch || '')}"></label>
         <label>المورد / رقم المستند<input id="rRef" class="inp"></label>
       </div>
-      <div class="row-end"><button class="btn ghost" id="rCancel">إلغاء</button><button class="btn" id="rSave">✔ حفظ الاستلام</button></div></div>`;
+      <div class="row-end"><button class="btn ghost" id="rCancel">إلغاء</button><button class="btn" id="rSave">➕ إضافة للقائمة</button></div></div>`;
     $('#rQty').focus();
     $('#rCancel').onclick = () => { $('#rForm').innerHTML = ''; $('#rScan').focus(); };
     $('#rSave').onclick = e => busy(e.target, async () => {
@@ -677,16 +727,11 @@ async function pageReceive(){
       if (qty <= 0 || !Number.isInteger(qty)) return toast('أدخل كمية صحيحة', 'err');
       if (!expiry) return toast('أدخل تاريخ الانتهاء', 'err');
       if (daysTo(expiry) < 0 && !await ask('تاريخ الانتهاء المدخل منتهٍ. هل تريد المتابعة؟')) return;
-      await runTransaction(db, async tx => {
-        const map = new Map();
-        lotChange(map, { storeId:st.id, itemId:item.id, itemName:item.name, unit:item.unit, batch, expiry, delta:qty });
-        const cur = await readLots(tx, map);
-        writeLots(tx, map, cur);
-        addMove(tx, { type:'receive_supplier', storeId:st.id, storeName:st.name, itemId:item.id, itemName:item.name, batch, expiry, qty, refNo:ref });
-      });
-     S.recvLog.unshift({ at:new Date(), itemId:item.id, unit:item.unit || '', name:item.name, qty, batch, expiry, ref });
-      drawLog(); $('#rForm').innerHTML = '';
-      toast(`تم استلام ${qty} من «${item.name}»`); $('#rScan').focus();
+      const ex = S.recvCart.find(l => l.itemId === item.id && l.batch === batch && l.expiry === expiry && l.ref === ref);
+      if (ex) ex.qty += qty;
+      else S.recvCart.push({ itemId:item.id, unit:item.unit || '', name:item.name, qty, batch, expiry, ref });
+      drawCart(); $('#rForm').innerHTML = ''; beep();
+      toast(`أضيف ${qty} من «${item.name}» إلى قائمة المراجعة`); $('#rScan').focus();
     });
   };
   bindScan('rScan', async raw => { const r = await resolveScan(raw); if (r) await showForm(r.item, r.parsed); },
@@ -1718,7 +1763,7 @@ $('#lgBtn').onclick = async () => {
   btn.disabled = false;
 };
 $('#btnSig').onclick = () => signatureModal(false);
-$('#btnOut').onclick = () => { S.cart = []; S.recvLog = []; S.consLog = []; signOut(auth); };
+$('#btnOut').onclick = () => { S.cart = []; S.recvCart = []; S.recvLog = []; S.consLog = []; signOut(auth); };
 
 onAuthStateChanged(auth, async u => {
   S.user = u;
