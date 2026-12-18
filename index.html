@@ -42,6 +42,8 @@ h3{margin:0 0 10px;font-size:1.05rem}
 .inp:focus,select:focus,textarea:focus{outline:2px solid #99f6e4;border-color:var(--pri)}
 .inp.big{font-size:1.25rem;font-weight:700;text-align:center}
 input[type=date]{direction:ltr;text-align:right}
+input[type=date]::-webkit-datetime-edit-day-field,input[type=date]::-webkit-datetime-edit-month-field,input[type=date]::-webkit-datetime-edit-year-field{unicode-bidi:plaintext}
+input[type=date].df:invalid::-webkit-datetime-edit{color:transparent}
 .date-clr{flex-shrink:0;width:34px;height:38px;padding:0;font-size:1rem;line-height:1}
 label{display:block;font-size:.9rem;color:#374151}
 label .inp,label select,label textarea{margin-top:4px}
@@ -624,8 +626,8 @@ async function pageRecvLog(){
   const all = snap.docs.map(d => ({ id:d.id, ...d.data() })).sort((a,b) => tsMs(b.at) - tsMs(a.at));
   $('#main').innerHTML = `<div class="card"><h2>📒 سجل الاستلام من المورد — ${esc(st.name)}</h2>
     <div class="grid">
-      <label>من تاريخ<input id="rlFrom" type="date" class="inp"></label>
-      <label>إلى تاريخ<div class="row" style="flex-wrap:nowrap;margin-top:4px"><input id="rlTo" type="date" class="inp" style="margin-top:0;flex:1;min-width:0"><button class="btn sm ghost date-clr" id="rlClr" title="مسح التاريخين">✕</button></div></label>
+      <label>من تاريخ<input id="rlFrom" type="date" class="inp df" required></label>
+      <label>إلى تاريخ<div class="row" style="flex-wrap:nowrap;margin-top:4px"><input id="rlTo" type="date" class="inp df" required style="margin-top:0;flex:1;min-width:0"><button class="btn sm ghost date-clr" id="rlClr" title="مسح التاريخين">✕</button></div></label>
       <label>بحث<input id="rlQ" class="inp" placeholder="الصنف / التشغيلة / المورد / المستلم..."></label>
       <label>&nbsp;<button class="btn ghost" id="rlCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
     </div><div id="rlBody"></div></div>`;
@@ -1162,8 +1164,8 @@ async function pageOutLog(){
     <div class="grid">
       <label>المخزن<select id="xlStore">${isSub ? '' : '<option value="ALL" selected>جميع المخازن</option>'}${opts}</select></label>
       <label>نوع الصرف<select id="xlType"><option value="">الكل</option>${Object.entries(TYPES).map(([k,v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
-      <label>من تاريخ<input id="xlFrom" type="date" class="inp"></label>
-      <label>إلى تاريخ<div class="row" style="flex-wrap:nowrap;margin-top:4px"><input id="xlTo" type="date" class="inp" style="margin-top:0;flex:1;min-width:0"><button class="btn sm ghost date-clr" id="xlClr" title="مسح التاريخين">✕</button></div></label>
+      <label>من تاريخ<input id="xlFrom" type="date" class="inp df" required></label>
+      <label>إلى تاريخ<div class="row" style="flex-wrap:nowrap;margin-top:4px"><input id="xlTo" type="date" class="inp df" required style="margin-top:0;flex:1;min-width:0"><button class="btn sm ghost date-clr" id="xlClr" title="مسح التاريخين">✕</button></div></label>
       <label>بحث<input id="xlQ" class="inp" placeholder="الصنف / التشغيلة / الجهة / رقم الإذن..."></label>
       <label>طريقة العرض<select id="xlMode"><option value="det">تفصيلي</option><option value="sum">مجمّع حسب الصنف</option></select></label>
       <label>&nbsp;<button class="btn ghost" id="xlCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
