@@ -127,8 +127,8 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
 .pick-list{max-height:300px;overflow:auto;display:flex;flex-direction:column;gap:6px;margin:10px 0}
 .pick{text-align:right;padding:10px;border:1px solid var(--bd);border-radius:8px;background:#fff;font:inherit;cursor:pointer}
 .pick:hover{background:#f0fdfa;border-color:var(--pri)}
-.toast{position:fixed;bottom:20px;left:50%;transform:translate(-50%,120px);background:#1f2937;color:#fff;padding:12px 18px;border-radius:10px;z-index:100;transition:.3s;max-width:92vw;opacity:0;box-shadow:0 6px 20px rgba(0,0,0,.25)}
-.toast.show{transform:translate(-50%,0);opacity:1}
+.toast{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%) scale(.85);background:#1f2937;color:#fff;padding:16px 26px;border-radius:12px;z-index:100;transition:.25s;max-width:92vw;opacity:0;pointer-events:none;text-align:center;font-size:1.05rem;line-height:1.7;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+.toast.show{transform:translate(-50%,-50%) scale(1);opacity:1}
 .toast.err{background:var(--bad)}
 .toast.ok{background:var(--ok)}
 /* طباعة */
@@ -240,7 +240,7 @@ const storeName = id => S.storesById[id]?.name || '—';
 const tsMs = t => t?.toMillis?.() || 0;
 
 function toast(msg, type='ok'){
-  const t = $('#toast'); t.textContent = msg; t.className = 'toast show ' + type;
+const t = $('#toast'); t.textContent = String(msg).replace(/«([^»]*)»/g, '«\u2068$1\u2069»'); t.className = 'toast show ' + type;
   clearTimeout(toast._t); toast._t = setTimeout(() => t.className = 'toast', 4000);
 }
 function errMsg(e){
