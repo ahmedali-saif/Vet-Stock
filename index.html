@@ -173,7 +173,7 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
 <div id="appView" hidden>
   <header class="top">
     <div class="brand">💊 نظام المخازن البيطرية</div>
-    <div class="who"><b id="uName"></b><small id="uStore"></small><button class="btn sm ghost-w" id="btnSig">✍️ توقيعي</button><button class="btn sm ghost-w" id="btnOut">خروج</button></div>
+    <div class="who"><b id="uName"></b><small id="uStore"></small><button class="btn sm ghost-w" id="syncSt" hidden></button><button class="btn sm ghost-w" id="btnSig">✍️ توقيعي</button><button class="btn sm ghost-w" id="btnOut">خروج</button></div>
   </header>
   <nav id="nav"></nav>
   <main id="main"></main>
@@ -195,7 +195,7 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where, orderBy, limit, runTransaction, serverTimestamp, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, getDoc, getDocFromServer, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where, orderBy, limit, runTransaction, serverTimestamp, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* =====================================================================
    1) إعدادات Firebase — انسخها من: Project settings > Your apps > Web app
@@ -267,15 +267,41 @@ function loadDraft(){
   let d = {}; try { d = JSON.parse(localStorage.getItem('draft_' + S.user.uid)) || {}; } catch(e){}
   SY = { base:num(d._base), dirty:d._dirty ?? !!(d.cart?.length || d.recvCart?.length), cloud:null };
   fillDraft(d);
-  if (!['admin','central'].includes(role())) return;
-  const me = SY;
-  me.off = onSnapshot(doc(db, 'drafts', S.user.uid), s => { if (SY !== me) return; if (s.exists()) me.cloud = s.data(); syncDraft(); }, syncErr);
+  if (['admin','central'].includes(role())) listenDraft();
 }
-function stopSync(){ SY.off?.(); clearTimeout(SY.timer); SY = {}; }
-function syncErr(e){
-  console.error(e);
-  if (e?.code === 'permission-denied' && !SY.denied){ SY.denied = true; toast('القوائم محفوظة على هذا الجهاز فقط. أضف قاعدة drafts في Firebase لتظهر في أجهزتك الأخرى', 'err'); }
+/* تُحفظ المسودة في meta لأن قواعد الأمان الحالية تسمح بها للمدير وأمين المخزن المركزي */
+const draftRef = () => doc(db, 'meta', 'draft_' + S.user.uid);
+function syncState(k, e){
+  const b = $('#syncSt'); b.hidden = false; SY.err = e ? (e.code || e.message || String(e)) : '';
+  b.textContent = { ok:'☁️ متزامن', wait:'⏳ جارٍ المزامنة', err:'⚠️ غير متزامن' }[k];
+  b.style.background = k === 'err' ? '#b91c1c' : '';
 }
+function listenDraft(){
+  const me = SY; me.off?.(); clearTimeout(me.ltimer); syncState('wait');
+  me.off = onSnapshot(draftRef(), s => gotDraft(me, s), e => {
+    if (SY !== me) return;
+    syncErr(e); me.ltimer = setTimeout(() => { if (SY === me) listenDraft(); }, 15000);
+  });
+}
+function gotDraft(me, s){
+  if (SY !== me || (!s.exists() && s.metadata.fromCache)) return;
+  const c = s.exists() ? s.data() : null;
+  if (!c){ if (!me.busy && (!me.pushed || me.cloud)){ me.cloud = null; me.seen = me.pushed = false; me.base = 0; me.dirty = me.dirty || !!(S.cart.length || S.recvCart.length); } }
+  else {
+    if (!me.seen && !me.pushed && c.rev < me.base) me.base = -1;   // أُعيد إنشاء المستند في السحابة
+    if (!me.cloud || c.rev >= me.cloud.rev || !me.seen) me.cloud = c;
+  }
+  if (c && !s.metadata.fromCache) me.seen = true;
+  syncDraft();
+  if (!me.dirty && !me.busy && !me.asking && !s.metadata.fromCache) syncState('ok');
+}
+/* قراءة مباشرة من الخادم عند الرجوع إلى الصفحة، لأن الهاتف يوقف الاتصال في الخلفية */
+async function pullDraft(){
+  const me = SY; if (!S.user || !me.off) return;
+  try { gotDraft(me, await getDocFromServer(draftRef())); } catch(e){ if (SY === me) syncErr(e); }
+}
+function stopSync(){ SY.off?.(); clearTimeout(SY.timer); clearTimeout(SY.ltimer); SY = {}; $('#syncSt').hidden = true; }
+function syncErr(e){ console.error('sync', e); syncState('err', e); }
 function syncDraft(){
   if (SY.busy || SY.asking) return;
   if (SY.dirty) return pushDraft();
@@ -290,21 +316,23 @@ function takeCloud(c){
   if (S.redraw){ S.redraw(); if (c.dev !== DEV) toast('تم تحديث القائمة من جهازك الآخر'); }
 }
 async function pushDraft(){
-  const me = SY; if (!S.user || !me.dirty || me.busy || me.asking || me.denied) return;
-  me.busy = true; const sent = me.last, ref = doc(db, 'drafts', S.user.uid); let r = null;
+  const me = SY; if (!S.user || !me.dirty || me.busy || me.asking || !me.off) return;
+  me.busy = true; syncState('wait'); const sent = me.last, ref = draftRef(); let r = null;
   try {
-    r = await runTransaction(db, async tx => {
+    r = await Promise.race([new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 20000)), runTransaction(db, async tx => {
       const c = (await tx.get(ref)).data(), rev = num(c?.rev);
       if (c && rev !== me.base && c.dev !== DEV && c.data !== sent) return { conflict:c };
-      tx.set(ref, { data:sent, rev:rev + 1, dev:DEV, at:serverTimestamp() });
-      return { rev:rev + 1 };
-    });
+      const nr = Math.max(rev + 1, Date.now());   // يبقى متصاعداً حتى لو حُذف المستند
+      tx.set(ref, { data:sent, rev:nr, dev:DEV, at:serverTimestamp() });
+      return { rev:nr };
+    })]);
   } catch(e){ if (SY === me) syncErr(e); }
   me.busy = false;
   if (SY !== me) return;
-  if (!r){ clearTimeout(me.timer); if (!me.denied) me.timer = setTimeout(pushDraft, 10000); return; }
+  if (!r){ clearTimeout(me.timer); me.timer = setTimeout(pushDraft, 10000); return; }
   if (r.conflict) return draftConflict(r.conflict);
-  me.base = r.rev; me.dirty = me.last !== sent; storeLocal();
+  me.base = r.rev; me.pushed = true; me.dirty = me.last !== sent; storeLocal();
+  if (!me.dirty) syncState('ok');
   syncDraft();
 }
 /* عُدّلت القائمة على الجهازين أثناء انقطاع الشبكة: المستخدم يختار ولا يُحذف شيء دون علمه */
@@ -319,8 +347,9 @@ async function draftConflict(c){
   if (mine){ me.base = c.rev; storeLocal(); } else takeCloud(c);
   syncDraft();
 }
-window.addEventListener('online', () => pushDraft());
-document.addEventListener('visibilitychange', () => { if (document.hidden) pushDraft(); });
+window.addEventListener('online', () => { pushDraft(); pullDraft(); });
+window.addEventListener('focus', () => pullDraft());
+document.addEventListener('visibilitychange', () => { if (document.hidden) pushDraft(); else pullDraft(); });
 /* القائمة اعتُمدت سابقاً لكن الشبكة انقطعت قبل وصول الرد */
 async function alreadyDone(listKey, idKey){
   if (await ask('سبق اعتماد هذه القائمة وحُفظت في النظام قبل انقطاع الاتصال، ولم تُحفظ مرة أخرى.\nراجع السجل للتأكد. هل تريد تفريغ القائمة الآن؟')) S[listKey] = [];
@@ -1869,6 +1898,10 @@ $('#lgBtn').onclick = async () => {
     } else await signInWithEmailAndPassword(auth, email, pass);
   } catch(e){ toast(authErr(e), 'err'); }
   btn.disabled = false;
+};
+$('#syncSt').onclick = () => {
+  toast(SY.err ? 'تعذرت المزامنة، جارٍ إعادة المحاولة. السبب: ' + SY.err : 'القوائم متزامنة مع أجهزتك الأخرى', SY.err ? 'err' : 'ok');
+  if (SY.off){ listenDraft(); pushDraft(); pullDraft(); }
 };
 $('#btnSig').onclick = () => signatureModal(false);
 $('#btnOut').onclick = async () => { await Promise.race([pushDraft(), new Promise(f => setTimeout(f, 2000))]); stopSync(); S.cart = []; S.recvCart = []; S.recvLog = []; S.consLog = []; signOut(auth); };
