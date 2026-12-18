@@ -230,6 +230,11 @@ const ROLE_LABEL = { admin:'مدير النظام', central:'أمين المخز
 const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'], external:['صرف خارجي','info'] };
 /* الصرف الداخلي: جهات غير المخازن الفرعية */
 const EXT = 'EXT';
+/* اسم المخزن الفرعي كما يظهر في إذن الصرف: الخابورة ← العيادة البيطرية بالخابورة */
+const permitTo = t => {
+  const n = String(t.toStoreName || '').trim();
+  return t.external || !n || n.includes('عيادة') ? n : 'العيادة البيطرية ب' + n.replace(/^مخزن\s+/, '');
+};
 const EXT_FIELDS = { name:'اسم الجهة', person:'اسم المستلم', purpose:'الغرض من الصرف' };
 const extInfo = x => Object.entries(EXT_FIELDS).filter(([k]) => x?.[k]).map(([k,l]) => `<b>${l}:</b> <bdi>${esc(x[k])}</bdi>`).join(' — ');
 const sigSlots = t => t.external ? { ...SIG_SLOTS, receiver:'المُستلِم من الجهة' } : SIG_SLOTS;
@@ -1021,7 +1026,7 @@ async function pageTransfers(){
 function viewTransfer(t){
   const st = STATUS[t.status] || [t.status, 'info'];
   openModal(`<h3>إذن صرف رقم <span class="mono">${esc(t.no)}</span> <span class="badge ${st[1]}">${st[0]}</span></h3>
-    <p class="muted">من ${esc(t.fromStoreName)} إلى ${esc(t.toStoreName)}<br>الإنشاء: ${fmtTs(t.createdAt)} — ${esc(t.createdByName || '')}
+    <p class="muted">من ${esc(t.fromStoreName)} إلى ${esc(permitTo(t))}<br>الإنشاء: ${fmtTs(t.createdAt)} — ${esc(t.createdByName || '')}
     ${t.receivedAt ? `<br>الاستلام: ${fmtTs(t.receivedAt)} — ${esc(t.receivedByName || '')}` : ''}</p>
     ${t.external ? `<p style="background:#f0f9ff;border-radius:8px;padding:8px">${extInfo(t.external)}</p>` : ''}
     <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">المرسل</th><th class="num">المستلم</th></tr></thead><tbody>
@@ -1227,7 +1232,7 @@ function printTransfer(t){
   $('#printArea').innerHTML = `<div class="pr">
     <div class="pr-head"><div>${ORG.map(x => `<div>${esc(x)}</div>`).join('')}</div>
       <div style="text-align:left"><h2>إذن صرف أدوية بيطرية</h2><div>رقم الإذن: <b>${esc(t.no)}</b></div><div>التاريخ: ${fmtTs(t.createdAt)}</div></div></div>
-    <table class="pr-info"><tr><td><b>من:</b> ${esc(t.fromStoreName)}</td><td><b>إلى:</b> ${esc(t.toStoreName)}</td><td><b>الحالة:</b> ${st[0]}</td></tr></table>
+    <table class="pr-info"><tr><td><b>من:</b> ${esc(t.fromStoreName)}</td><td><b>إلى:</b> ${esc(permitTo(t))}</td><td><b>الحالة:</b> ${st[0]}</td></tr></table>
     <table class="pr-tbl"><thead><tr><th>م</th><th>الصنف</th><th>الوحدة</th><th>رقم التشغيلة</th><th>تاريخ الانتهاء</th><th>الكمية المصروفة</th><th>الكمية المستلمة</th><th>ملاحظات</th></tr></thead><tbody>${rows}</tbody></table>
     ${t.external?.purpose ? `<p><b>الغرض من الصرف:</b> ${esc(t.external.purpose)}</p>` : ''}
     ${t.note ? `<p><b>ملاحظات الصرف:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
