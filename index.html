@@ -195,7 +195,7 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, collection, query, where, orderBy, limit, runTransaction, serverTimestamp, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where, orderBy, limit, runTransaction, serverTimestamp, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* =====================================================================
    1) إعدادات Firebase — انسخها من: Project settings > Your apps > Web app
@@ -239,21 +239,88 @@ const EXT_FIELDS = { name:'اسم الجهة', person:'اسم المستلم', p
 const extInfo = x => Object.entries(EXT_FIELDS).filter(([k]) => x?.[k]).map(([k,l]) => `<b>${l}:</b> <bdi>${esc(x[k])}</bdi>`).join(' — ');
 const sigSlots = t => t.external ? { ...SIG_SLOTS, receiver:'المُستلِم من الجهة' } : SIG_SLOTS;
 
-/* ---------- حفظ القوائم غير المعتمدة على الجهاز (لكل مستخدم) ---------- */
+/* ---------- حفظ القوائم غير المعتمدة: على الجهاز + مزامنة بين أجهزة المستخدم نفسه ---------- */
 const DRAFT = ['cart','recvCart','dTo','ext','dNote','cartId','recvId'];
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-function saveDraft(){
-  if (!S.user) return;
-  if (!S.cart.length) S.cartId = '';
-  if (!S.recvCart.length) S.recvId = '';
-  try { localStorage.setItem('draft_' + S.user.uid, JSON.stringify(Object.fromEntries(DRAFT.map(k => [k, S[k]])))); }
-  catch(e){ console.error(e); toast('تعذر حفظ القائمة على هذا الجهاز، لا تغلق الصفحة قبل الاعتماد', 'err'); }
-}
-function loadDraft(){
-  let d = {}; try { d = JSON.parse(localStorage.getItem('draft_' + S.user.uid)) || {}; } catch(e){}
+const DEV = newId();   // معرّف هذه النافذة
+let SY = {};           // last: آخر نسخة، base: رقم آخر نسخة سحابية معروفة، dirty: يوجد ما لم يُرفع
+const draftText = () => JSON.stringify(Object.fromEntries(DRAFT.map(k => [k, S[k]])));
+function fillDraft(d){
   S.cart = d.cart || []; S.recvCart = d.recvCart || []; S.dTo = d.dTo || ''; S.ext = d.ext || {};
   S.dNote = d.dNote || ''; S.cartId = d.cartId || ''; S.recvId = d.recvId || '';
+  SY.last = draftText();
 }
+function storeLocal(){
+  try { localStorage.setItem('draft_' + S.user.uid, JSON.stringify({ ...JSON.parse(SY.last), _base:SY.base, _dirty:SY.dirty })); }
+  catch(e){ console.error(e); toast('تعذر حفظ القائمة على هذا الجهاز، لا تغلق الصفحة قبل الاعتماد', 'err'); }
+}
+function saveDraft(){
+  if (!S.user) return;
+  S.cartId = S.cart.length ? S.cartId || newId() : '';
+  S.recvId = S.recvCart.length ? S.recvId || newId() : '';
+  const t = draftText(); if (t === SY.last) return;
+  SY.last = t; SY.dirty = true; storeLocal();
+  clearTimeout(SY.timer); SY.timer = setTimeout(pushDraft, 400);
+}
+function loadDraft(){
+  stopSync();
+  let d = {}; try { d = JSON.parse(localStorage.getItem('draft_' + S.user.uid)) || {}; } catch(e){}
+  SY = { base:num(d._base), dirty:d._dirty ?? !!(d.cart?.length || d.recvCart?.length), cloud:null };
+  fillDraft(d);
+  if (!['admin','central'].includes(role())) return;
+  const me = SY;
+  me.off = onSnapshot(doc(db, 'drafts', S.user.uid), s => { if (SY !== me) return; if (s.exists()) me.cloud = s.data(); syncDraft(); }, syncErr);
+}
+function stopSync(){ SY.off?.(); clearTimeout(SY.timer); SY = {}; }
+function syncErr(e){
+  console.error(e);
+  if (e?.code === 'permission-denied' && !SY.denied){ SY.denied = true; toast('القوائم محفوظة على هذا الجهاز فقط. أضف قاعدة drafts في Firebase لتظهر في أجهزتك الأخرى', 'err'); }
+}
+function syncDraft(){
+  if (SY.busy || SY.asking) return;
+  if (SY.dirty) return pushDraft();
+  if (SY.cloud && SY.cloud.rev > SY.base) takeCloud(SY.cloud);
+}
+function takeCloud(c){
+  const changed = c.data !== SY.last;
+  if (changed) fillDraft(JSON.parse(c.data));
+  SY.base = c.rev; SY.dirty = false; storeLocal();
+  if (!changed) return;
+  if ($('#rcSave') || $('#eqSave')) closeModal();
+  if (S.redraw){ S.redraw(); if (c.dev !== DEV) toast('تم تحديث القائمة من جهازك الآخر'); }
+}
+async function pushDraft(){
+  const me = SY; if (!S.user || !me.dirty || me.busy || me.asking || me.denied) return;
+  me.busy = true; const sent = me.last, ref = doc(db, 'drafts', S.user.uid); let r = null;
+  try {
+    r = await runTransaction(db, async tx => {
+      const c = (await tx.get(ref)).data(), rev = num(c?.rev);
+      if (c && rev !== me.base && c.dev !== DEV && c.data !== sent) return { conflict:c };
+      tx.set(ref, { data:sent, rev:rev + 1, dev:DEV, at:serverTimestamp() });
+      return { rev:rev + 1 };
+    });
+  } catch(e){ if (SY === me) syncErr(e); }
+  me.busy = false;
+  if (SY !== me) return;
+  if (!r){ clearTimeout(me.timer); if (!me.denied) me.timer = setTimeout(pushDraft, 10000); return; }
+  if (r.conflict) return draftConflict(r.conflict);
+  me.base = r.rev; me.dirty = me.last !== sent; storeLocal();
+  syncDraft();
+}
+/* عُدّلت القائمة على الجهازين أثناء انقطاع الشبكة: المستخدم يختار ولا يُحذف شيء دون علمه */
+async function draftConflict(c){
+  const me = SY; me.asking = true;
+  while (!$('#askModal').hidden) await new Promise(f => setTimeout(f, 400));
+  if (SY !== me) return;
+  const o = JSON.parse(c.data), n = d => `صرف ${d.cart.length} بند، استلام ${d.recvCart.length} بند`;
+  const mine = await ask(`القائمة على هذا الجهاز تختلف عن قائمة جهازك الآخر.\nهذا الجهاز: ${n(S)}\nالجهاز الآخر: ${n(o)}\nأي قائمة تريد الإبقاء عليها؟`, 'قائمة هذا الجهاز', 'قائمة الجهاز الآخر');
+  if (SY !== me) return;
+  me.asking = false;
+  if (mine){ me.base = c.rev; storeLocal(); } else takeCloud(c);
+  syncDraft();
+}
+window.addEventListener('online', () => pushDraft());
+document.addEventListener('visibilitychange', () => { if (document.hidden) pushDraft(); });
 /* القائمة اعتُمدت سابقاً لكن الشبكة انقطعت قبل وصول الرد */
 async function alreadyDone(listKey, idKey){
   if (await ask('سبق اعتماد هذه القائمة وحُفظت في النظام قبل انقطاع الاتصال، ولم تُحفظ مرة أخرى.\nراجع السجل للتأكد. هل تريد تفريغ القائمة الآن؟')) S[listKey] = [];
@@ -329,7 +396,8 @@ function beep(){
 }
 function openModal(html){ $('#modalBody').innerHTML = html; $('#modal').hidden = false; }
 function closeModal(){ $('#modal').hidden = true; $('#modalBody').innerHTML = ''; }
-  function ask(msg){
+  function ask(msg, yes='موافق', no='إلغاء'){
+    $('#askYes').textContent = yes; $('#askNo').textContent = no;
   return new Promise(res => {
     $('#askMsg').textContent = msg; $('#askModal').hidden = false; $('#askYes').focus();
     const key = e => { if (e.key === 'Escape'){ e.preventDefault(); done(false); } };
@@ -613,7 +681,7 @@ function buildNav(){
 }
 async function go(id){
   const p = PAGES.find(x => x.id === id); if (!p) return;
-  S.page = id;
+  S.page = id; S.redraw = null;
   $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === id));
   await closeCamera(); closeModal();
   $('#main').innerHTML = '<div class="loading">جارٍ التحميل...</div>';
@@ -640,7 +708,7 @@ async function pageReceive(){
         <td class="row"><button class="btn sm ghost" data-rce="${i}">تعديل</button><button class="btn sm danger" data-rcd="${i}">حذف</button></td></tr>`).join('')}
     </tbody></table></div><p class="muted">عدد البنود: ${S.recvCart.length} — إجمالي الوحدات: ${S.recvCart.reduce((s,l) => s + l.qty, 0)}</p>` : '<p class="muted">القائمة فارغة. امسح الأصناف لإضافتها.</p>';
   };
-  drawCart();
+  drawCart(); S.redraw = drawCart;
   $('#rCart').onclick = e => {
     const d = e.target.closest('[data-rcd]'), ed = e.target.closest('[data-rce]');
     if (d){ S.recvCart.splice(+d.dataset.rcd, 1); drawCart(); return; }
@@ -836,6 +904,11 @@ async function pageDispatch(){
     </tbody></table></div><p class="muted">عدد البنود: ${S.cart.length} — إجمالي الوحدات: ${S.cart.reduce((s,l) => s + l.qty, 0)}</p>` : '<p class="muted">القائمة فارغة. امسح الأصناف لإضافتها.</p>';
   };
   drawCart();
+  S.redraw = () => {
+    $('#dTo').value = S.dTo; $('#dNote').value = S.dNote; syncExt();
+    $$('[data-ext]').forEach(i => i.value = S.ext[i.dataset.ext] || '');
+    drawCart();
+  };
   $('#dCart').onclick = async e => {
     const b = e.target.closest('[data-del]'), ed = e.target.closest('[data-edq]');
     if (b){ S.cart.splice(+b.dataset.del, 1); drawCart(); }
@@ -1798,7 +1871,7 @@ $('#lgBtn').onclick = async () => {
   btn.disabled = false;
 };
 $('#btnSig').onclick = () => signatureModal(false);
-$('#btnOut').onclick = () => { S.cart = []; S.recvCart = []; S.recvLog = []; S.consLog = []; signOut(auth); };
+$('#btnOut').onclick = async () => { await Promise.race([pushDraft(), new Promise(f => setTimeout(f, 2000))]); stopSync(); S.cart = []; S.recvCart = []; S.recvLog = []; S.consLog = []; signOut(auth); };
 
 onAuthStateChanged(auth, async u => {
   S.user = u;
