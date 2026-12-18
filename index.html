@@ -41,6 +41,8 @@ h3{margin:0 0 10px;font-size:1.05rem}
 .inp,select,textarea{width:100%;padding:9px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit;background:#fff;color:inherit}
 .inp:focus,select:focus,textarea:focus{outline:2px solid #99f6e4;border-color:var(--pri)}
 .inp.big{font-size:1.25rem;font-weight:700;text-align:center}
+input[type=date]{direction:ltr;text-align:right}
+.date-clr{flex-shrink:0;width:34px;height:38px;padding:0;font-size:1rem;line-height:1}
 label{display:block;font-size:.9rem;color:#374151}
 label .inp,label select,label textarea{margin-top:4px}
 .btn{background:var(--pri);color:#fff;border:0;border-radius:8px;padding:9px 16px;font:inherit;font-weight:700;cursor:pointer}
@@ -623,7 +625,7 @@ async function pageRecvLog(){
   $('#main').innerHTML = `<div class="card"><h2>📒 سجل الاستلام من المورد — ${esc(st.name)}</h2>
     <div class="grid">
       <label>من تاريخ<input id="rlFrom" type="date" class="inp"></label>
-      <label>إلى تاريخ<input id="rlTo" type="date" class="inp"></label>
+      <label>إلى تاريخ<div class="row" style="flex-wrap:nowrap;margin-top:4px"><input id="rlTo" type="date" class="inp" style="margin-top:0;flex:1;min-width:0"><button class="btn sm ghost date-clr" id="rlClr" title="مسح التاريخين">✕</button></div></label>
       <label>بحث<input id="rlQ" class="inp" placeholder="الصنف / التشغيلة / المورد / المستلم..."></label>
       <label>&nbsp;<button class="btn ghost" id="rlCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
     </div><div id="rlBody"></div></div>`;
@@ -646,6 +648,7 @@ async function pageRecvLog(){
   };
   draw();
   ['rlFrom','rlTo','rlQ'].forEach(id => $('#' + id).addEventListener('input', draw));
+  $('#rlClr').onclick = e => { e.preventDefault(); $('#rlFrom').value = ''; $('#rlTo').value = ''; draw(); };
   $('#rlCsv').onclick = () => {
     if (!view.length) return toast('لا توجد بيانات للتصدير', 'err');
     const rows = [['التاريخ','الصنف','الكمية','التشغيلة','الانتهاء','المورد/المستند','بواسطة']];
@@ -1160,7 +1163,7 @@ async function pageOutLog(){
       <label>المخزن<select id="xlStore">${isSub ? '' : '<option value="ALL" selected>جميع المخازن</option>'}${opts}</select></label>
       <label>نوع الصرف<select id="xlType"><option value="">الكل</option>${Object.entries(TYPES).map(([k,v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
       <label>من تاريخ<input id="xlFrom" type="date" class="inp"></label>
-      <label>إلى تاريخ<input id="xlTo" type="date" class="inp"></label>
+      <label>إلى تاريخ<div class="row" style="flex-wrap:nowrap;margin-top:4px"><input id="xlTo" type="date" class="inp" style="margin-top:0;flex:1;min-width:0"><button class="btn sm ghost date-clr" id="xlClr" title="مسح التاريخين">✕</button></div></label>
       <label>بحث<input id="xlQ" class="inp" placeholder="الصنف / التشغيلة / الجهة / رقم الإذن..."></label>
       <label>طريقة العرض<select id="xlMode"><option value="det">تفصيلي</option><option value="sum">مجمّع حسب الصنف</option></select></label>
       <label>&nbsp;<button class="btn ghost" id="xlCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
@@ -1209,6 +1212,7 @@ async function pageOutLog(){
   };
   $('#xlStore').onchange = () => load().catch(e => toast(errMsg(e), 'err'));
   ['xlType','xlFrom','xlTo','xlQ','xlMode'].forEach(id => $('#' + id).addEventListener('input', draw));
+  $('#xlClr').onclick = e => { e.preventDefault(); $('#xlFrom').value = ''; $('#xlTo').value = ''; draw(); };
   $('#xlCsv').onclick = () => {
     if (!view.length) return toast('لا توجد بيانات للتصدير', 'err');
     const date = new Date().toISOString().slice(0,10);
