@@ -274,7 +274,7 @@ function fmtExp(e){ if (!e) return '—'; const [y,m,d] = e.split('-'); return `
   function dateRangeCheck(f, t){
   if (!f && !t) return '';
   if (!f || !t) return 'أدخل تاريخ البداية وتاريخ النهاية معاً للبحث بالتاريخ';
-  if (t <= f) return 'تاريخ النهاية يجب أن يكون بعد تاريخ البداية';
+  if (t < f) return 'تاريخ النهاية يجب أن يكون بعد تاريخ البداية';
   return '';
 }
   /* حقل تاريخ بنص توضيحي عربي صحيح: نص عند الفراغ، وتاريخ عند الاستخدام */
