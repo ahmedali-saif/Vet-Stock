@@ -241,7 +241,7 @@ const tsMs = t => t?.toMillis?.() || 0;
 
 function toast(msg, type='ok'){
 const t = $('#toast'); t.textContent = String(msg).replace(/«([^»]*)»/g, '«\u2068$1\u2069»'); t.className = 'toast show ' + type;
-  clearTimeout(toast._t); toast._t = setTimeout(() => t.className = 'toast', 4000);
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.className = 'toast', 2500);
 }
 function errMsg(e){
   if (e?.code === 'permission-denied') return 'ليست لديك صلاحية لهذه العملية';
@@ -600,11 +600,53 @@ async function pageReceive(){
     </div>
     <div class="card"><h3>المستلم في هذه الجلسة</h3><div id="rLog"></div></div>`;
   const drawLog = () => {
-    $('#rLog').innerHTML = S.recvLog.length ? `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th></tr></thead><tbody>
-      ${S.recvLog.map(r => `<tr><td>${fmtTs(r.at)}</td><td>${esc(r.name)}</td><td class="num">${r.qty}</td><td>${esc(r.batch || '—')}</td><td>${fmtExp(r.expiry)}</td><td>${esc(r.ref || '')}</td></tr>`).join('')}
+    $('#rLog').innerHTML = S.recvLog.length ? `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th></th></tr></thead><tbody>
+      ${S.recvLog.map((r,i) => `<tr><td>${fmtTs(r.at)}</td><td>${esc(r.name)}</td><td class="num">${r.qty}</td><td>${esc(r.batch || '—')}</td><td>${fmtExp(r.expiry)}</td><td>${esc(r.ref || '')}</td>
+        <td class="row"><button class="btn sm ghost" data-rle="${i}">تعديل</button><button class="btn sm danger" data-rld="${i}">حذف</button></td></tr>`).join('')}
     </tbody></table></div>` : '<p class="muted">لم يتم استلام شيء بعد</p>';
   };
   drawLog();
+    const fixRecv = async (r, nw) => {   // nw = null للحذف
+    await runTransaction(db, async tx => {
+      const map = new Map();
+      lotChange(map, { storeId:st.id, itemId:r.itemId, itemName:r.name, unit:r.unit, batch:r.batch, expiry:r.expiry, delta:-r.qty });
+      if (nw) lotChange(map, { storeId:st.id, itemId:r.itemId, itemName:r.name, unit:r.unit, batch:nw.batch, expiry:nw.expiry, delta:nw.qty });
+      const cur = await readLots(tx, map);
+      writeLots(tx, map, cur);
+      const base = { type:'receive_supplier', storeId:st.id, storeName:st.name, itemId:r.itemId, itemName:r.name };
+      addMove(tx, { ...base, batch:r.batch, expiry:r.expiry, qty:-r.qty, refNo:r.ref, note:nw ? 'تعديل استلام (إلغاء القيد السابق)' : 'حذف استلام' });
+      if (nw) addMove(tx, { ...base, batch:nw.batch, expiry:nw.expiry, qty:nw.qty, refNo:nw.ref, note:'تعديل استلام (القيد الجديد)' });
+    });
+  };
+  $('#rLog').onclick = async e => {
+    const b = e.target.closest('[data-rle],[data-rld]'); if (!b) return;
+    const i = +(b.dataset.rle ?? b.dataset.rld), r = S.recvLog[i]; if (!r) return;
+    if (!r.itemId) return toast('لا يمكن تعديل هذا السطر، حدّث الصفحة', 'err');
+    if (b.dataset.rld != null){
+      if (!await ask(`حذف استلام ${r.qty} من «${r.name}»؟\nستُخصم الكمية من رصيد المخزن.`)) return;
+      try { await fixRecv(r, null); S.recvLog.splice(i, 1); drawLog(); toast('تم حذف الاستلام'); }
+      catch(err){ toast(errMsg(err), 'err'); }
+      return;
+    }
+    openModal(`<h3>تعديل استلام «${esc(r.name)}»</h3>
+      <div class="grid">
+        <label>الكمية *<input id="reQty" type="number" min="1" class="inp big" value="${r.qty}"></label>
+        <label>تاريخ الانتهاء *<input id="reExp" type="date" class="inp df" placeholder="يوم / شهر / سنة" value="${esc(r.expiry || '')}"></label>
+        <label>رقم التشغيلة (Batch)<input id="reBatch" class="inp" dir="ltr" value="${esc(r.batch || '')}"></label>
+        <label>المورد / رقم المستند<input id="reRef" class="inp" value="${esc(r.ref || '')}"></label>
+      </div>
+      <div class="row-end"><button class="btn ghost" id="reCancel">إلغاء</button><button class="btn" id="reSave">حفظ التعديل</button></div>`);
+    $('#reQty').focus(); $('#reQty').select();
+    $('#reCancel').onclick = closeModal;
+    $('#reSave').onclick = ev => busy(ev.target, async () => {
+      const nw = { qty:num($('#reQty').value), expiry:$('#reExp').value, batch:$('#reBatch').value.trim(), ref:$('#reRef').value.trim() };
+      if (nw.qty <= 0 || !Number.isInteger(nw.qty)) return toast('أدخل كمية صحيحة', 'err');
+      if (!nw.expiry) return toast('أدخل تاريخ الانتهاء', 'err');
+      if (nw.qty === r.qty && nw.expiry === r.expiry && nw.batch === r.batch && nw.ref === r.ref) return closeModal();
+      await fixRecv(r, nw);
+      Object.assign(r, nw); closeModal(); drawLog(); toast(`تم تعديل استلام «${r.name}»`);
+    });
+  };
   const showForm = async (item, parsed={}) => {
     const lots = await getLots(st.id, item.id);
     const total = lots.reduce((s,l) => s + num(l.qty), 0);
@@ -632,7 +674,7 @@ async function pageReceive(){
         writeLots(tx, map, cur);
         addMove(tx, { type:'receive_supplier', storeId:st.id, storeName:st.name, itemId:item.id, itemName:item.name, batch, expiry, qty, refNo:ref });
       });
-      S.recvLog.unshift({ at:new Date(), name:item.name, qty, batch, expiry, ref });
+     S.recvLog.unshift({ at:new Date(), itemId:item.id, unit:item.unit || '', name:item.name, qty, batch, expiry, ref });
       drawLog(); $('#rForm').innerHTML = '';
       toast(`تم استلام ${qty} من «${item.name}»`); $('#rScan').focus();
     });
