@@ -624,6 +624,14 @@ async function pageRecvLog(){
   let view = [];
   const draw = () => {
     const q = $('#rlQ').value.trim().toLowerCase(), f = $('#rlFrom').value, t = $('#rlTo').value;
+        const dm = dateRangeCheck(f, t);
+    if (dm){ view = []; $('#rlBody').innerHTML = `<p class="badge warn">⚠️ ${dm}</p>`; return; }
+    function dateRangeCheck(f, t){
+  if (!f && !t) return '';
+  if (!f || !t) return 'أدخل تاريخ البداية وتاريخ النهاية معاً للبحث بالتاريخ';
+  if (t < f) return 'تاريخ النهاية يجب أن يكون بعد تاريخ البداية';
+  return '';
+}
     view = all.filter(m => {
       const d = m.at?.toDate ? m.at.toDate().toLocaleDateString('en-CA') : '';
       if (f && d < f) return false;
@@ -1161,6 +1169,8 @@ async function pageOutLog(){
   const dest = m => m.type !== 'consume' ? `${storeName(m.toStoreId)}${m.refNo ? ' — إذن ' + m.refNo : ''}${m.type === 'transfer_edit' && m.note ? ' — ' + m.note : ''}` : (m.note || '');
   const draw = () => {
     const ty = $('#xlType').value, f = $('#xlFrom').value, t = $('#xlTo').value, q = $('#xlQ').value.trim().toLowerCase(), mode = $('#xlMode').value;
+        const dm = dateRangeCheck(f, t);
+    if (dm){ view = []; sumRows = []; $('#xlBody').innerHTML = `<p class="badge warn">⚠️ ${dm}</p>`; return; }
     view = all.filter(m => {
       if (ty && m.type !== ty) return false;
       const d = m.at?.toDate ? m.at.toDate().toLocaleDateString('en-CA') : '';
