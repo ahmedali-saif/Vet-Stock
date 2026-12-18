@@ -252,6 +252,12 @@ function fmtTs(ts){
   return d.toLocaleDateString('en-GB') + ' ' + d.toLocaleTimeString('en-GB', {hour:'2-digit', minute:'2-digit'});
 }
 function fmtExp(e){ if (!e) return '—'; const [y,m,d] = e.split('-'); return `${d}/${m}/${y}`; }
+  function dateRangeCheck(f, t){
+  if (!f && !t) return '';
+  if (!f || !t) return 'أدخل تاريخ البداية وتاريخ النهاية معاً للبحث بالتاريخ';
+  if (t <= f) return 'تاريخ النهاية يجب أن يكون بعد تاريخ البداية';
+  return '';
+}
 function daysTo(e){
   if (!e) return null;
   const t = new Date(); t.setHours(0,0,0,0);
@@ -626,13 +632,7 @@ async function pageRecvLog(){
     const q = $('#rlQ').value.trim().toLowerCase(), f = $('#rlFrom').value, t = $('#rlTo').value;
         const dm = dateRangeCheck(f, t);
     if (dm){ view = []; $('#rlBody').innerHTML = `<p class="badge warn">⚠️ ${dm}</p>`; return; }
-    function dateRangeCheck(f, t){
-  if (!f && !t) return '';
-  if (!f || !t) return 'أدخل تاريخ البداية وتاريخ النهاية معاً للبحث بالتاريخ';
-  if (t < f) return 'تاريخ النهاية يجب أن يكون بعد تاريخ البداية';
-  return '';
-}
-    view = all.filter(m => {
+  view = all.filter(m => {
       const d = m.at?.toDate ? m.at.toDate().toLocaleDateString('en-CA') : '';
       if (f && d < f) return false;
       if (t && d > t) return false;
