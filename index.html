@@ -227,7 +227,12 @@ const db = getFirestore(app);
 
 const S = { user:null, profile:null, stores:[], storesById:{}, items:[], itemsById:{}, cart:[], recvLog:[], consLog:[], page:'' };
 const ROLE_LABEL = { admin:'مدير النظام', central:'أمين المخزن المركزي', head:'رئيس القسم', sub:'أمين مخزن فرعي', pending:'بانتظار التفعيل' };
-const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'] };
+const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'], external:['صرف خارجي','info'] };
+/* الصرف الداخلي: جهات غير المخازن الفرعية */
+const EXT = 'EXT';
+const EXT_FIELDS = { name:'اسم الجهة', person:'اسم المستلم', purpose:'الغرض من الصرف' };
+const extInfo = x => Object.entries(EXT_FIELDS).filter(([k]) => x?.[k]).map(([k,l]) => `<b>${l}:</b> <bdi>${esc(x[k])}</bdi>`).join(' — ');
+const sigSlots = t => t.external ? { ...SIG_SLOTS, receiver:'المُستلِم من الجهة' } : SIG_SLOTS;
 
 /* ---------- أدوات مساعدة ---------- */
 const $ = (s, r=document) => r.querySelector(s);
@@ -730,7 +735,9 @@ async function pageDispatch(){
   $('#main').innerHTML = `
     <div class="card"><h2>🚚 صرف أدوية لمخزن فرعي</h2>
       <div class="grid"><label>المخزن المستلم *<select id="dTo"><option value="">— اختر المخزن —</option>
-        ${subs.map(s => `<option value="${s.id}" ${S.dTo === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label></div>
+        ${subs.map(s => `<option value="${s.id}" ${S.dTo === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}<option value="${EXT}" ${S.dTo === EXT ? 'selected' : ''}>📤 صرف داخلي — جهة أخرى</option></select></label></div>
+      <div id="dExt" class="item-card" style="margin-bottom:12px" hidden><b>بيانات الجهة المصروف إليها</b>
+        <div class="grid">${Object.entries(EXT_FIELDS).map(([k,l]) => `<label>${l} *<input data-ext="${k}" class="inp" value="${esc(S.ext?.[k] || '')}"></label>`).join('')}</div></div>
       ${scanBoxHTML('dScan')}
       <div id="dItem"></div>
     </div>
@@ -739,7 +746,10 @@ async function pageDispatch(){
       <div class="row-end"><button class="btn ghost" id="dClear">تفريغ القائمة</button><button class="btn" id="dCommit">✔ اعتماد الصرف وإنشاء الإذن</button></div>
       <div id="dDone"></div>
     </div>`;
-  $('#dTo').onchange = () => S.dTo = $('#dTo').value;
+  const syncExt = () => $('#dExt').hidden = $('#dTo').value !== EXT;
+  $('#dTo').onchange = () => { S.dTo = $('#dTo').value; syncExt(); };
+  $('#dExt').oninput = e => { const k = e.target.dataset.ext; if (k) S.ext = { ...(S.ext || {}), [k]: e.target.value }; };
+  syncExt();
   const usedMap = () => S.cart.reduce((m,l) => (m[l.lotId] = (m[l.lotId] || 0) + l.qty, m), {});
   const drawCart = () => {
     $('#dCart').innerHTML = S.cart.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">الكمية</th><th></th></tr></thead><tbody>
@@ -808,7 +818,14 @@ async function pageDispatch(){
     const to = $('#dTo').value;
     if (!to) return toast('اختر المخزن المستلم', 'err');
     if (!S.cart.length) return toast('قائمة الصرف فارغة', 'err');
-    if (!await ask(`اعتماد صرف ${S.cart.length} بند إلى «${storeName(to)}»؟`)) return;
+    const isExt = to === EXT, ext = {};
+    if (isExt){
+      for (const k in EXT_FIELDS) ext[k] = (S.ext?.[k] || '').trim();
+      const miss = Object.keys(EXT_FIELDS).find(k => !ext[k]);
+      if (miss){ $(`[data-ext="${miss}"]`).focus(); return toast('أكمل بيانات الجهة: ' + EXT_FIELDS[miss], 'err'); }
+    }
+    const toName = isExt ? ext.name : storeName(to);
+    if (!await ask(`اعتماد صرف ${S.cart.length} بند إلى «${toName}»؟${isExt ? '\nستُخصم الكميات من المخزن المركزي نهائياً.' : ''}`)) return;
     const note = $('#dNote').value.trim();
     const cart = S.cart.map(l => ({ ...l }));
     const res = await runTransaction(db, async tx => {
@@ -823,17 +840,18 @@ async function pageDispatch(){
       const no = `${year}/${String(n).padStart(4, '0')}`;
       const tRef = doc(collection(db, 'transfers'));
       tx.set(tRef, {
-        no, fromStoreId:st.id, fromStoreName:st.name, toStoreId:to, toStoreName:storeName(to), status:'pending', note,
+        no, fromStoreId:st.id, fromStoreName:st.name, toStoreId:to, toStoreName:toName, status:isExt ? 'external' : 'pending', note, ...(isExt ? { external:ext } : {}),
         lines: cart.map(l => ({ itemId:l.itemId, itemName:l.itemName, unit:l.unit, batch:l.batch, expiry:l.expiry, qty:l.qty, receivedQty:null })),
         createdBy:S.user.uid, createdByName:S.profile.name || '', createdAt:serverTimestamp()
       });
-      for (const l of cart) addMove(tx, { type:'transfer_out', storeId:st.id, storeName:st.name, toStoreId:to, itemId:l.itemId, itemName:l.itemName, batch:l.batch, expiry:l.expiry, qty:-l.qty, refNo:no });
+      for (const l of cart) addMove(tx, { type:isExt ? 'external_out' : 'transfer_out', storeId:st.id, storeName:st.name, toStoreId:to, toStoreName:toName, itemId:l.itemId, itemName:l.itemName, batch:l.batch, expiry:l.expiry, qty:-l.qty, refNo:no });
       tx.set(cRef, { ['tr_' + year]:n }, { merge:true });
       return { id:tRef.id, no };
     });
     S.cart = []; drawCart(); $('#dNote').value = '';
+    if (isExt){ S.ext = {}; $$('[data-ext]').forEach(i => i.value = ''); }
     toast('تم اعتماد إذن الصرف رقم ' + res.no);
-    $('#dDone').innerHTML = `<div class="success">✅ تم إنشاء إذن الصرف رقم <b>${res.no}</b> إلى «${esc(storeName(to))}». حالته «قيد التسليم» إلى أن يؤكد المخزن الفرعي الاستلام.
+    $('#dDone').innerHTML = `<div class="success">✅ تم إنشاء إذن الصرف رقم <b>${res.no}</b> إلى «${esc(toName)}». ${isExt ? 'اطبع الإذن ليوقّعه المستلم.' : 'حالته «قيد التسليم» إلى أن يؤكد المخزن الفرعي الاستلام.'}
       <div class="row-end"><button class="btn" id="dPrint">✍️ توقيع وطباعة الإذن</button></div></div>`;
     $('#dPrint').onclick = async () => { const s = await getDoc(doc(db, 'transfers', res.id)); viewTransfer({ id:s.id, ...s.data() }); };
   });
@@ -981,7 +999,7 @@ async function pageTransfers(){
     <div class="grid">
       <label>بحث برقم الإذن<input id="tQ" class="inp" dir="ltr"></label>
       <label>الحالة<select id="tS"><option value="">الكل</option>${Object.entries(STATUS).map(([k,v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select></label>
-      ${isSub ? '' : `<label>المخزن المستلم<select id="tTo"><option value="">الكل</option>${S.stores.filter(s => s.type === 'sub').map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>`}
+      ${isSub ? '' : `<label>المخزن المستلم<select id="tTo"><option value="">الكل</option><option value="${EXT}">صرف داخلي (جهات أخرى)</option>${S.stores.filter(s => s.type === 'sub').map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>`}
     </div><div id="tBody"></div></div>`;
   const draw = () => {
     const q = $('#tQ').value.trim(), s = $('#tS').value, to = $('#tTo')?.value || '';
@@ -1005,15 +1023,16 @@ function viewTransfer(t){
   openModal(`<h3>إذن صرف رقم <span class="mono">${esc(t.no)}</span> <span class="badge ${st[1]}">${st[0]}</span></h3>
     <p class="muted">من ${esc(t.fromStoreName)} إلى ${esc(t.toStoreName)}<br>الإنشاء: ${fmtTs(t.createdAt)} — ${esc(t.createdByName || '')}
     ${t.receivedAt ? `<br>الاستلام: ${fmtTs(t.receivedAt)} — ${esc(t.receivedByName || '')}` : ''}</p>
+    ${t.external ? `<p style="background:#f0f9ff;border-radius:8px;padding:8px">${extInfo(t.external)}</p>` : ''}
     <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">المرسل</th><th class="num">المستلم</th></tr></thead><tbody>
     ${(t.lines || []).map(l => `<tr class="${l.receivedQty != null && l.receivedQty !== l.qty ? 'row-diff' : ''}"><td>${esc(l.itemName)}</td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td><td class="num">${l.qty}</td><td class="num">${l.receivedQty ?? '—'}</td></tr>`).join('')}
     </tbody></table></div>
     ${t.note ? `<p><b>ملاحظات الصرف:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
     ${t.editedAt ? `<p style="background:#fffbeb;border-radius:8px;padding:8px">✏️ عُدّل ${num(t.editCount) || 1} مرة — آخر تعديل: ${fmtTs(t.editedAt)} بواسطة ${esc(t.editedByName || '')}<br><b>السبب:</b> ${esc(t.editNote || '')}</p>` : ''}
     <h4 style="margin:14px 0 8px">✍️ التوقيعات</h4>
-    <div class="sig-grid">${Object.entries(SIG_SLOTS).map(([k,label]) => { const s = (t.signatures || {})[k]; return `<div class="sig-box"><div class="muted">${label}</div>
+    <div class="sig-grid">${Object.entries(sigSlots(t)).map(([k,label]) => { const s = (t.signatures || {})[k]; return `<div class="sig-box"><div class="muted">${label}</div>
       ${s ? `${sigImg(s.img)}<div><b>${esc(s.name)}</b><br><small class="muted">${fmtTs(s.at)}</small></div>`
-          : canSign(t, k) ? `<button class="btn sm" data-sign="${k}" style="margin-top:20px">✍️ توقيع</button>` : '<div class="muted" style="margin-top:20px">لم يُوقّع بعد</div>'}</div>`; }).join('')}</div>
+          : canSign(t, k) ? `<button class="btn sm" data-sign="${k}" style="margin-top:20px">✍️ توقيع</button>` : `<div class="muted" style="margin-top:20px">${t.external && k === 'receiver' ? 'يوقّع على النسخة المطبوعة' : 'لم يُوقّع بعد'}</div>`}</div>`; }).join('')}</div>
     <div class="row-end"><button class="btn ghost" id="vClose">إغلاق</button>${role() === 'admin' ? '<button class="btn ghost" id="vEdit">✏️ تعديل الإذن</button>' : ''}<button class="btn" id="vPrint">🖨️ طباعة</button></div>`);
   $('#vClose').onclick = closeModal;
   $('#vEdit')?.addEventListener('click', () => editTransfer(t));
@@ -1029,7 +1048,7 @@ function editTransfer(t){
   const lid = l => lotId(from, l.itemId, l.batch, l.expiry);
   openModal(`<h3>✏️ تعديل إذن الصرف رقم <span class="mono">${esc(t.no)}</span></h3>
     <p class="muted">من ${esc(t.fromStoreName)} إلى ${esc(t.toStoreName)}</p>
-    ${t.status !== 'pending' ? '<p style="background:#fffbeb;border-radius:8px;padding:8px">⚠️ هذا الإذن مستلم. بعد الحفظ تُسحب الكميات المستلمة من المخزن الفرعي، ويعود الإذن «قيد التسليم» ليُعاد تأكيده.</p>' : ''}
+    ${t.status !== 'pending' && !t.external ? '<p style="background:#fffbeb;border-radius:8px;padding:8px">⚠️ هذا الإذن مستلم. بعد الحفظ تُسحب الكميات المستلمة من المخزن الفرعي، ويعود الإذن «قيد التسليم» ليُعاد تأكيده.</p>' : ''}
     <div id="etLines"></div>
     <h4 style="margin:12px 0 6px">➕ إضافة صنف</h4>
     ${scanBoxHTML('etScan', 'امسح باركود الصنف...')}
@@ -1083,7 +1102,7 @@ function editTransfer(t){
     const note = $('#etNote').value.trim();
     if (!note) return toast('اكتب سبب التعديل', 'err');
     if (!lines.length) return toast('لا يمكن حفظ إذن بدون بنود', 'err');
-    if (!await ask(`حفظ التعديل وإعادة إرسال الإذن رقم ${t.no} إلى «${t.toStoreName}» لتأكيد الاستلام من جديد؟`)) return;
+    if (!await ask(t.external ? `حفظ التعديل على الإذن رقم ${t.no}؟` : `حفظ التعديل وإعادة إرسال الإذن رقم ${t.no} إلى «${t.toStoreName}» لتأكيد الاستلام من جديد؟`)) return;
     const ref = doc(db, 'transfers', t.id);
     await runTransaction(db, async tx => {
       const s = await tx.get(ref); if (!s.exists()) throw new Error('الإذن غير موجود');
@@ -1097,16 +1116,16 @@ function editTransfer(t){
       for (const c of map.values()){
         if (!c.delta) continue;
         addMove(tx, c.storeId === from
-          ? { type:'transfer_edit', storeId:from, storeName:t.fromStoreName, toStoreId:to, itemId:c.itemId, itemName:c.itemName, batch:c.batch, expiry:c.expiry, qty:c.delta, refNo:t.no, note }
+          ? { type:'transfer_edit', storeId:from, storeName:t.fromStoreName, toStoreId:to, toStoreName:t.toStoreName, itemId:c.itemId, itemName:c.itemName, batch:c.batch, expiry:c.expiry, qty:c.delta, refNo:t.no, note }
           : { type:'transfer_in_reverse', storeId:to, storeName:t.toStoreName, fromStoreId:from, itemId:c.itemId, itemName:c.itemName, batch:c.batch, expiry:c.expiry, qty:c.delta, refNo:t.no, note });
       }
       tx.update(ref, {
-        status:'pending', lines:lines.map(l => ({ ...l, receivedQty:null })), signatures:{},
+        status:t.external ? 'external' : 'pending', lines:lines.map(l => ({ ...l, receivedQty:null })), signatures:{},
         receivedBy:null, receivedByName:null, receivedAt:null, receiveNote:'',
         editNote:note, editedBy:S.user.uid, editedByName:S.profile.name || '', editedAt:serverTimestamp(), editCount:num(d0.editCount) + 1
       });
     });
-    toast('تم تعديل الإذن وإعادة إرساله لتأكيد الاستلام');
+    toast(t.external ? 'تم تعديل الإذن' : 'تم تعديل الإذن وإعادة إرساله لتأكيد الاستلام');
     const s2 = await getDoc(ref); const nt = { id:s2.id, ...s2.data() };
     if (S.page === 'transfers') await go('transfers');
     viewTransfer(nt);
@@ -1210,9 +1229,10 @@ function printTransfer(t){
       <div style="text-align:left"><h2>إذن صرف أدوية بيطرية</h2><div>رقم الإذن: <b>${esc(t.no)}</b></div><div>التاريخ: ${fmtTs(t.createdAt)}</div></div></div>
     <table class="pr-info"><tr><td><b>من:</b> ${esc(t.fromStoreName)}</td><td><b>إلى:</b> ${esc(t.toStoreName)}</td><td><b>الحالة:</b> ${st[0]}</td></tr></table>
     <table class="pr-tbl"><thead><tr><th>م</th><th>الصنف</th><th>الوحدة</th><th>رقم التشغيلة</th><th>تاريخ الانتهاء</th><th>الكمية المصروفة</th><th>الكمية المستلمة</th><th>ملاحظات</th></tr></thead><tbody>${rows}</tbody></table>
+    ${t.external?.purpose ? `<p><b>الغرض من الصرف:</b> ${esc(t.external.purpose)}</p>` : ''}
     ${t.note ? `<p><b>ملاحظات الصرف:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
-    <div class="pr-sign">${Object.entries(SIG_SLOTS).map(([k,label]) => { const s = (t.signatures || {})[k];
-      const fallback = k === 'sender' ? t.createdByName : k === 'receiver' ? t.receivedByName : '';
+    <div class="pr-sign">${Object.entries(sigSlots(t)).map(([k,label]) => { const s = (t.signatures || {})[k];
+      const fallback = k === 'sender' ? t.createdByName : k === 'receiver' ? (t.external?.person || t.receivedByName) : '';
       return `<div>${label}<br>${s ? `${sigImg(s.img, 'pr-sig')}<br><b>${esc(s.name)}</b><br><small>وُقّع إلكترونياً: ${fmtTs(s.at)}</small>` : `<br>${esc(fallback || '')}<br><br>التوقيع:`}</div>`; }).join('')}
     </div></div>`;
   setTimeout(() => window.print(), 100);
@@ -1221,7 +1241,7 @@ function printTransfer(t){
 async function pageOutLog(){
   const isSub = role() === 'sub';
   if (isSub && !requireStore('sub')) return;
-  const TYPES = { transfer_out:'صرف لمخزن فرعي', transfer_edit:'تعديل إذن صرف', consume:'صرف داخلي' };
+  const TYPES = { transfer_out:'صرف لمخزن فرعي', external_out:'صرف داخلي — جهة أخرى', transfer_edit:'تعديل إذن صرف', consume:'صرف داخلي' };
   const def = isSub ? myStoreId() : 'ALL';
   const opts = (isSub ? [S.storesById[myStoreId()]] : S.stores).map(s => `<option value="${s.id}" ${s.id === def ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
   $('#main').innerHTML = `<div class="card"><h2>📋 سجل الصرف</h2>
@@ -1235,7 +1255,7 @@ async function pageOutLog(){
       <label>&nbsp;<button class="btn ghost" id="xlCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
     </div><div id="xlBody"><div class="loading">جارٍ التحميل...</div></div></div>`;
   let all = [], view = [], sumRows = [];
-  const dest = m => m.type !== 'consume' ? `${storeName(m.toStoreId)}${m.refNo ? ' — إذن ' + m.refNo : ''}${m.type === 'transfer_edit' && m.note ? ' — ' + m.note : ''}` : (m.note || '');
+  const dest = m => m.type !== 'consume' ? `${m.toStoreName || storeName(m.toStoreId)}${m.refNo ? ' — إذن ' + m.refNo : ''}${m.type === 'transfer_edit' && m.note ? ' — ' + m.note : ''}` : (m.note || '');
   const draw = () => {
     const ty = $('#xlType').value, f = $('#xlFrom').value, t = $('#xlTo').value, q = $('#xlQ').value.trim().toLowerCase(), mode = $('#xlMode').value;
         const dm = dateRangeCheck(f, t);
@@ -1245,7 +1265,7 @@ async function pageOutLog(){
       const d = m.at?.toDate ? m.at.toDate().toLocaleDateString('en-CA') : '';
       if (f && d < f) return false;
       if (t && d > t) return false;
-      return !q || [m.itemName, m.batch, m.refNo, m.note, m.byName, storeName(m.toStoreId)].some(v => String(v || '').toLowerCase().includes(q));
+      return !q || [m.itemName, m.batch, m.refNo, m.note, m.byName, m.toStoreName || storeName(m.toStoreId)].some(v => String(v || '').toLowerCase().includes(q));
     });
     const total = view.reduce((s,m) => s + -num(m.qty), 0);
     const head = `<p class="muted">عدد العمليات: ${view.length} — إجمالي الوحدات المصروفة: <b>${total}</b></p>`;
