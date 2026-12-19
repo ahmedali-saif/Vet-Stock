@@ -173,7 +173,7 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
 <div id="appView" hidden>
   <header class="top">
     <div class="brand">💊 نظام المخازن البيطرية</div>
-    <div class="who"><b id="uName"></b><small id="uStore"></small><button class="btn sm ghost-w" id="syncSt" hidden></button><button class="btn sm ghost-w" id="btnSig">✍️ توقيعي</button><button class="btn sm ghost-w" id="btnOut">خروج</button></div>
+    <div class="who"><b id="uName"></b><small id="uStore"></small><button class="btn sm ghost-w" id="syncSt" style="min-width:130px" hidden></button><button class="btn sm ghost-w" id="btnSig">✍️ توقيعي</button><button class="btn sm ghost-w" id="btnOut">خروج</button></div>
   </header>
   <nav id="nav"></nav>
   <main id="main"></main>
@@ -237,6 +237,10 @@ const permitTo = t => {
 };
 const EXT_FIELDS = { name:'اسم الجهة', person:'اسم المستلم', purpose:'الغرض من الصرف' };
 const extInfo = x => Object.entries(EXT_FIELDS).filter(([k]) => x?.[k]).map(([k,l]) => `<b>${l}:</b> <bdi>${esc(x[k])}</bdi>`).join(' — ');
+/* كل ما كُتب على الإذن: الغرض والملاحظات وسبب التعديل */
+const trNotes = t => !t ? '' : [['الغرض', t.external?.purpose], ['المستلم', t.external?.person], ['ملاحظات الصرف', t.note], ['ملاحظات الاستلام', t.receiveNote], ['سبب التعديل', t.editNote]]
+  .filter(([, v]) => v).map(([l, v]) => `${l}: ${v}`).join('\n');
+const noteCell = v => `<td style="white-space:pre-line;min-width:170px">${esc(v || '—')}</td>`;
 const sigSlots = t => t.external ? { ...SIG_SLOTS, receiver:'المُستلِم من الجهة' } : SIG_SLOTS;
 
 /* ---------- حفظ القوائم غير المعتمدة: على الجهاز + مزامنة بين أجهزة المستخدم نفسه ---------- */
@@ -305,6 +309,7 @@ function syncErr(e){ console.error('sync', e); syncState('err', e); }
 function syncDraft(){
   if (SY.busy || SY.asking) return;
   if (SY.dirty) return pushDraft();
+  if (SY.cloud?.dev === DEV){ SY.base = Math.max(SY.base, SY.cloud.rev); return; }   // نسخة كتبها هذا الجهاز: لا تستبدل ما يُكتب الآن
   if (SY.cloud && SY.cloud.rev > SY.base) takeCloud(SY.cloud);
 }
 function takeCloud(c){
@@ -883,12 +888,12 @@ async function pageRecvLog(){
       const d = m.at?.toDate ? m.at.toDate().toLocaleDateString('en-CA') : '';
       if (f && d < f) return false;
       if (t && d > t) return false;
-      return !q || [m.itemName, m.batch, m.refNo, m.byName].some(v => String(v || '').toLowerCase().includes(q));
+      return !q || [m.itemName, m.batch, m.refNo, m.note, m.byName].some(v => String(v || '').toLowerCase().includes(q));
     });
     const total = view.reduce((s,m) => s + num(m.qty), 0);
     $('#rlBody').innerHTML = view.length ? `<p class="muted">عدد العمليات: ${view.length} — إجمالي الوحدات: ${total}</p>
-      <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th>بواسطة</th></tr></thead><tbody>
-      ${view.map(m => `<tr><td>${fmtTs(m.at)}</td><td>${esc(m.itemName)}</td><td class="num">${num(m.qty)}</td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(m.refNo || '')}</td><td>${esc(m.byName || '')}</td></tr>`).join('')}
+      <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th>ملاحظات</th><th>بواسطة</th></tr></thead><tbody>
+      ${view.map(m => `<tr><td>${fmtTs(m.at)}</td><td>${esc(m.itemName)}</td><td class="num">${num(m.qty)}</td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(m.refNo || '')}</td>${noteCell(m.note)}<td>${esc(m.byName || '')}</td></tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">لا توجد عمليات استلام مطابقة</p>';
   };
   draw();
@@ -896,8 +901,8 @@ async function pageRecvLog(){
   $('#rlClr').onclick = e => { e.preventDefault(); ['#rlFrom','#rlTo'].forEach(s => { $(s).value = ''; $(s).type = 'text'; }); draw(); };
   $('#rlCsv').onclick = () => {
     if (!view.length) return toast('لا توجد بيانات للتصدير', 'err');
-    const rows = [['التاريخ','الصنف','الكمية','التشغيلة','الانتهاء','المورد/المستند','بواسطة']];
-    view.forEach(m => rows.push([fmtTs(m.at), m.itemName, num(m.qty), m.batch, fmtExp(m.expiry), m.refNo, m.byName]));
+    const rows = [['التاريخ','الصنف','الكمية','التشغيلة','الانتهاء','المورد/المستند','ملاحظات','بواسطة']];
+    view.forEach(m => rows.push([fmtTs(m.at), m.itemName, num(m.qty), m.batch, fmtExp(m.expiry), m.refNo, m.note, m.byName]));
     downloadCSV(`سجل-الاستلام-${new Date().toISOString().slice(0,10)}.csv`, rows);
   };
 }
@@ -1050,7 +1055,7 @@ async function pageIncoming(){
   const snap = await getDocs(query(collection(db, 'transfers'), where('toStoreId', '==', st.id), where('status', '==', 'pending')));
   const list = snap.docs.map(d => ({ id:d.id, ...d.data() })).sort((a,b) => tsMs(b.createdAt) - tsMs(a.createdAt));
   $('#main').innerHTML = `<div class="card"><h2>📦 الشحنات الواردة بانتظار الاستلام — ${esc(st.name)}</h2>
-    ${list.length ? list.map(t => `<div class="tr-card"><div><b>إذن رقم ${esc(t.no)}</b><br><small class="muted">من ${esc(t.fromStoreName)} — ${fmtTs(t.createdAt)} — ${t.lines.length} بند — بواسطة ${esc(t.createdByName || '')}</small></div>
+    ${list.length ? list.map(t => `<div class="tr-card"><div><b>إذن رقم ${esc(t.no)}</b><br><small class="muted">من ${esc(t.fromStoreName)} — ${fmtTs(t.createdAt)} — ${t.lines.length} بند — بواسطة ${esc(t.createdByName || '')}</small>${t.note ? `<br><small><b>ملاحظات:</b> ${esc(t.note)}</small>` : ''}</div>
       <button class="btn" data-open="${t.id}">فتح واستلام</button></div>`).join('') : '<p class="muted">لا توجد شحنات بانتظار الاستلام ✅</p>'}</div>`;
   $('#main').onclick = e => { const b = e.target.closest('[data-open]'); if (b){ $('#main').onclick = null; openReceive(list.find(t => t.id === b.dataset.open), st); } };
 }
@@ -1191,9 +1196,9 @@ async function pageTransfers(){
   const draw = () => {
     const q = $('#tQ').value.trim(), s = $('#tS').value, to = $('#tTo')?.value || '';
     const rows = list.filter(t => (!q || (t.no || '').includes(q)) && (!s || t.status === s) && (!to || t.toStoreId === to));
-    $('#tBody').innerHTML = rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>رقم الإذن</th><th>التاريخ</th><th>إلى</th><th class="num">البنود</th><th>الحالة</th><th>تاريخ الاستلام</th><th></th></tr></thead><tbody>
+    $('#tBody').innerHTML = rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>رقم الإذن</th><th>التاريخ</th><th>إلى</th><th class="num">البنود</th><th>الحالة</th><th>تاريخ الاستلام</th><th>الغرض / الملاحظات</th><th></th></tr></thead><tbody>
       ${rows.map(t => { const st = STATUS[t.status] || [t.status, 'info']; return `<tr><td><b class="mono">${esc(t.no)}</b></td><td>${fmtTs(t.createdAt)}</td><td>${esc(t.toStoreName)}</td><td class="num">${(t.lines || []).length}</td>
-        <td><span class="badge ${st[1]}">${st[0]}</span></td><td>${t.receivedAt ? fmtTs(t.receivedAt) : '—'}</td>
+        <td><span class="badge ${st[1]}">${st[0]}</span></td><td>${t.receivedAt ? fmtTs(t.receivedAt) : '—'}</td>${noteCell(trNotes(t))}
         <td class="row"><button class="btn sm ghost" data-view="${t.id}">عرض</button><button class="btn sm" data-print="${t.id}">🖨️</button></td></tr>`; }).join('')}
     </tbody></table></div>` : '<p class="muted">لا توجد أذونات</p>';
   };
@@ -1442,7 +1447,9 @@ async function pageOutLog(){
       <label>&nbsp;<button class="btn ghost" id="xlCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
     </div><div id="xlBody"><div class="loading">جارٍ التحميل...</div></div></div>`;
   let all = [], view = [], sumRows = [];
-  const dest = m => m.type !== 'consume' ? `${m.toStoreName || storeName(m.toStoreId)}${m.refNo ? ' — إذن ' + m.refNo : ''}${m.type === 'transfer_edit' && m.note ? ' — ' + m.note : ''}` : (m.note || '');
+  let trByNo = {};
+  const dest = m => m.type === 'consume' ? '—' : `${m.toStoreName || storeName(m.toStoreId)}${m.refNo ? ' — إذن ' + m.refNo : ''}`;
+  const noteOf = m => m.type === 'consume' ? (m.note || '') : m.type === 'transfer_edit' ? (m.note ? 'سبب التعديل: ' + m.note : '') : trNotes(trByNo[m.refNo]);
   const draw = () => {
     const ty = $('#xlType').value, f = $('#xlFrom').value, t = $('#xlTo').value, q = $('#xlQ').value.trim().toLowerCase(), mode = $('#xlMode').value;
         const dm = dateRangeCheck(f, t);
@@ -1452,7 +1459,7 @@ async function pageOutLog(){
       const d = m.at?.toDate ? m.at.toDate().toLocaleDateString('en-CA') : '';
       if (f && d < f) return false;
       if (t && d > t) return false;
-      return !q || [m.itemName, m.batch, m.refNo, m.note, m.byName, m.toStoreName || storeName(m.toStoreId)].some(v => String(v || '').toLowerCase().includes(q));
+      return !q || [m.itemName, m.batch, m.refNo, noteOf(m), m.byName, m.toStoreName || storeName(m.toStoreId)].some(v => String(v || '').toLowerCase().includes(q));
     });
     const total = view.reduce((s,m) => s + -num(m.qty), 0);
     const head = `<p class="muted">عدد العمليات: ${view.length} — إجمالي الوحدات المصروفة: <b>${total}</b></p>`;
@@ -1468,8 +1475,8 @@ async function pageOutLog(){
         ${sumRows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.unit)}</td><td class="num"><b>${r.qty}</b></td><td class="num">${r.n}</td></tr>`).join('')}
         </tbody></table></div>`;
     } else {
-      $('#xlBody').innerHTML = head + `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>من مخزن</th><th>النوع</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>الجهة / المرجع</th><th>بواسطة</th></tr></thead><tbody>
-        ${view.map(m => `<tr><td>${fmtTs(m.at)}</td><td>${esc(m.storeName || storeName(m.storeId))}</td><td><span class="badge ${m.type === 'consume' ? 'warn' : 'info'}">${TYPES[m.type]}</span></td><td>${esc(m.itemName)}</td><td class="num"><b>${Math.abs(num(m.qty))}</b></td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(dest(m))}</td><td>${esc(m.byName || '')}</td></tr>`).join('')}
+      $('#xlBody').innerHTML = head + `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>من مخزن</th><th>النوع</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>الجهة / المرجع</th><th>الغرض / الملاحظات</th><th>بواسطة</th></tr></thead><tbody>
+        ${view.map(m => `<tr><td>${fmtTs(m.at)}</td><td>${esc(m.storeName || storeName(m.storeId))}</td><td><span class="badge ${m.type === 'consume' ? 'warn' : 'info'}">${TYPES[m.type]}</span></td><td>${esc(m.itemName)}</td><td class="num"><b>${Math.abs(num(m.qty))}</b></td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(dest(m))}</td>${noteCell(noteOf(m))}<td>${esc(m.byName || '')}</td></tr>`).join('')}
         </tbody></table></div>`;
     }
   };
@@ -1479,7 +1486,8 @@ async function pageOutLog(){
     const qy = sid === 'ALL'
       ? query(collection(db, 'movements'), where('type', 'in', Object.keys(TYPES)))
       : query(collection(db, 'movements'), where('storeId', '==', sid));
-    const snap = await getDocs(qy);
+    const [snap, trs] = await Promise.all([getDocs(qy), isSub ? null : getDocs(collection(db, 'transfers'))]);
+    trByNo = Object.fromEntries((trs?.docs || []).map(d => [d.data().no, d.data()]));
     all = snap.docs.map(d => ({ id:d.id, ...d.data() })).filter(m => TYPES[m.type]).sort((a,b) => tsMs(b.at) - tsMs(a.at));
     draw();
   };
@@ -1494,8 +1502,8 @@ async function pageOutLog(){
       sumRows.forEach(r => rows.push([r.name, r.unit, r.qty, r.n]));
       downloadCSV(`سجل-الصرف-مجمع-${date}.csv`, rows);
     } else {
-      const rows = [['التاريخ','من مخزن','النوع','الصنف','الكمية','التشغيلة','الانتهاء','الجهة / المرجع','بواسطة']];
-      view.forEach(m => rows.push([fmtTs(m.at), m.storeName || storeName(m.storeId), TYPES[m.type], m.itemName, Math.abs(num(m.qty)), m.batch, fmtExp(m.expiry), dest(m), m.byName]));
+      const rows = [['التاريخ','من مخزن','النوع','الصنف','الكمية','التشغيلة','الانتهاء','الجهة / المرجع','الغرض / الملاحظات','بواسطة']];
+      view.forEach(m => rows.push([fmtTs(m.at), m.storeName || storeName(m.storeId), TYPES[m.type], m.itemName, Math.abs(num(m.qty)), m.batch, fmtExp(m.expiry), dest(m), noteOf(m), m.byName]));
       downloadCSV(`سجل-الصرف-${date}.csv`, rows);
     }
   };
