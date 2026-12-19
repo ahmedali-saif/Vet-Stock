@@ -737,8 +737,8 @@ async function pageReceive(){
   /* قائمة المراجعة: لا يدخل شيء إلى الرصيد قبل الاعتماد */
   const drawCart = () => {
     saveDraft();
-    $('#rCart').innerHTML = S.recvCart.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th></th></tr></thead><tbody>
-      ${S.recvCart.map((l,i) => `<tr><td>${i+1}</td><td>${esc(l.name)} <small class="muted">${esc(l.unit)}</small></td><td class="num"><b>${l.qty}</b></td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)} ${expBadge(l.expiry)}</td><td>${esc(l.ref)}</td>
+    $('#rCart').innerHTML = S.recvCart.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th>ملاحظات</th><th></th></tr></thead><tbody>
+      ${S.recvCart.map((l,i) => `<tr><td>${i+1}</td><td>${esc(l.name)} <small class="muted">${esc(l.unit)}</small></td><td class="num"><b>${l.qty}</b></td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)} ${expBadge(l.expiry)}</td><td>${esc(l.ref)}</td>${noteCell(l.note)}
         <td class="row"><button class="btn sm ghost" data-rce="${i}">تعديل</button><button class="btn sm danger" data-rcd="${i}">حذف</button></td></tr>`).join('')}
     </tbody></table></div><p class="muted">عدد البنود: ${S.recvCart.length} — إجمالي الوحدات: ${S.recvCart.reduce((s,l) => s + l.qty, 0)}</p>` : '<p class="muted">القائمة فارغة. امسح الأصناف لإضافتها.</p>';
   };
@@ -753,12 +753,13 @@ async function pageReceive(){
         <label>تاريخ الانتهاء *<input id="rcExp" type="date" class="inp df" placeholder="يوم / شهر / سنة" value="${esc(l.expiry)}"></label>
         <label>رقم التشغيلة (Batch)<input id="rcBatch" class="inp" dir="ltr" value="${esc(l.batch)}"></label>
         <label>المورد / رقم المستند<input id="rcRef" class="inp" value="${esc(l.ref)}"></label>
+        <label>ملاحظات<input id="rcNote" class="inp" value="${esc(l.note || '')}"></label>
       </div>
       <div class="row-end"><button class="btn ghost" id="rcCancel">إلغاء</button><button class="btn" id="rcSave">حفظ</button></div>`);
     $('#rcQty').focus(); $('#rcQty').select();
     $('#rcCancel').onclick = closeModal;
     $('#rcSave').onclick = async () => {
-      const nw = { qty:num($('#rcQty').value), expiry:$('#rcExp').value, batch:$('#rcBatch').value.trim(), ref:$('#rcRef').value.trim() };
+      const nw = { qty:num($('#rcQty').value), expiry:$('#rcExp').value, batch:$('#rcBatch').value.trim(), ref:$('#rcRef').value.trim(), note:$('#rcNote').value.trim() };
       if (nw.qty <= 0 || !Number.isInteger(nw.qty)) return toast('أدخل كمية صحيحة', 'err');
       if (!nw.expiry) return toast('أدخل تاريخ الانتهاء', 'err');
       if (daysTo(nw.expiry) < 0 && !await ask('تاريخ الانتهاء المدخل منتهٍ. هل تريد المتابعة؟')) return;
@@ -779,7 +780,7 @@ async function pageReceive(){
       for (const l of cart) lotChange(map, { storeId:st.id, itemId:l.itemId, itemName:l.name, unit:l.unit, batch:l.batch, expiry:l.expiry, delta:l.qty });
       const cur = await readLots(tx, map);
       writeLots(tx, map, cur);
-      for (const l of cart) addMove(tx, { type:'receive_supplier', storeId:st.id, storeName:st.name, itemId:l.itemId, itemName:l.name, batch:l.batch, expiry:l.expiry, qty:l.qty, refNo:l.ref });
+      for (const l of cart) addMove(tx, { type:'receive_supplier', storeId:st.id, storeName:st.name, itemId:l.itemId, itemName:l.name, batch:l.batch, expiry:l.expiry, qty:l.qty, refNo:l.ref, note:l.note || '' });
       tx.set(cRef, { [mark]:rid }, { merge:true });
     });
     if (dup){ await alreadyDone('recvCart', 'recvId'); if ($('#rCart')) drawCart(); return; }
@@ -789,8 +790,8 @@ async function pageReceive(){
     if ($('#rCart')){ drawCart(); drawLog(); }
   });
   const drawLog = () => {
-    $('#rLog').innerHTML = S.recvLog.length ? `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th></th></tr></thead><tbody>
-      ${S.recvLog.map((r,i) => `<tr><td>${fmtTs(r.at)}</td><td>${esc(r.name)}</td><td class="num">${r.qty}</td><td>${esc(r.batch || '—')}</td><td>${fmtExp(r.expiry)}</td><td>${esc(r.ref || '')}</td>
+    $('#rLog').innerHTML = S.recvLog.length ? `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th>ملاحظات</th><th></th></tr></thead><tbody>
+      ${S.recvLog.map((r,i) => `<tr><td>${fmtTs(r.at)}</td><td>${esc(r.name)}</td><td class="num">${r.qty}</td><td>${esc(r.batch || '—')}</td><td>${fmtExp(r.expiry)}</td><td>${esc(r.ref || '')}</td>${noteCell(r.note)}
         <td class="row"><button class="btn sm ghost" data-rle="${i}">تعديل</button><button class="btn sm danger" data-rld="${i}">حذف</button></td></tr>`).join('')}
     </tbody></table></div>` : '<p class="muted">لم يتم استلام شيء بعد</p>';
   };
@@ -804,7 +805,7 @@ async function pageReceive(){
       writeLots(tx, map, cur);
       const base = { type:'receive_supplier', storeId:st.id, storeName:st.name, itemId:r.itemId, itemName:r.name };
       addMove(tx, { ...base, batch:r.batch, expiry:r.expiry, qty:-r.qty, refNo:r.ref, note:nw ? 'تعديل استلام (إلغاء القيد السابق)' : 'حذف استلام' });
-      if (nw) addMove(tx, { ...base, batch:nw.batch, expiry:nw.expiry, qty:nw.qty, refNo:nw.ref, note:'تعديل استلام (القيد الجديد)' });
+      if (nw) addMove(tx, { ...base, batch:nw.batch, expiry:nw.expiry, qty:nw.qty, refNo:nw.ref, note:(nw.note ? nw.note + ' — ' : '') + 'تعديل استلام (القيد الجديد)' });
     });
   };
   $('#rLog').onclick = async e => {
@@ -823,15 +824,16 @@ async function pageReceive(){
         <label>تاريخ الانتهاء *<input id="reExp" type="date" class="inp df" placeholder="يوم / شهر / سنة" value="${esc(r.expiry || '')}"></label>
         <label>رقم التشغيلة (Batch)<input id="reBatch" class="inp" dir="ltr" value="${esc(r.batch || '')}"></label>
         <label>المورد / رقم المستند<input id="reRef" class="inp" value="${esc(r.ref || '')}"></label>
+        <label>ملاحظات<input id="reNote" class="inp" value="${esc(r.note || '')}"></label>
       </div>
       <div class="row-end"><button class="btn ghost" id="reCancel">إلغاء</button><button class="btn" id="reSave">حفظ التعديل</button></div>`);
     $('#reQty').focus(); $('#reQty').select();
     $('#reCancel').onclick = closeModal;
     $('#reSave').onclick = ev => busy(ev.target, async () => {
-      const nw = { qty:num($('#reQty').value), expiry:$('#reExp').value, batch:$('#reBatch').value.trim(), ref:$('#reRef').value.trim() };
+      const nw = { qty:num($('#reQty').value), expiry:$('#reExp').value, batch:$('#reBatch').value.trim(), ref:$('#reRef').value.trim(), note:$('#reNote').value.trim() };
       if (nw.qty <= 0 || !Number.isInteger(nw.qty)) return toast('أدخل كمية صحيحة', 'err');
       if (!nw.expiry) return toast('أدخل تاريخ الانتهاء', 'err');
-      if (nw.qty === r.qty && nw.expiry === r.expiry && nw.batch === r.batch && nw.ref === r.ref) return closeModal();
+      if (nw.qty === r.qty && nw.expiry === r.expiry && nw.batch === r.batch && nw.ref === r.ref && nw.note === (r.note || '')) return closeModal();
       await fixRecv(r, nw);
       Object.assign(r, nw); closeModal(); drawLog(); toast(`تم تعديل استلام «${r.name}»`);
     });
@@ -847,18 +849,19 @@ async function pageReceive(){
         <label>تاريخ الانتهاء *<input id="rExp" type="${parsed.expiry ? 'date' : 'text'}" class="inp df" placeholder="يوم / شهر / سنة" value="${esc(parsed.expiry || '')}"></label>
         <label>رقم التشغيلة (Batch)<input id="rBatch" class="inp" dir="ltr" value="${esc(parsed.batch || '')}"></label>
         <label>المورد / رقم المستند<input id="rRef" class="inp"></label>
+        <label>ملاحظات<input id="rNote" class="inp" placeholder="مثال: عبوة تالفة"></label>
       </div>
       <div class="row-end"><button class="btn ghost" id="rCancel">إلغاء</button><button class="btn" id="rSave">➕ إضافة للقائمة</button></div></div>`;
     $('#rQty').focus();
     $('#rCancel').onclick = () => { $('#rForm').innerHTML = ''; $('#rScan').focus(); };
     $('#rSave').onclick = e => busy(e.target, async () => {
-      const qty = num($('#rQty').value), expiry = $('#rExp').value, batch = $('#rBatch').value.trim(), ref = $('#rRef').value.trim();
+      const qty = num($('#rQty').value), expiry = $('#rExp').value, batch = $('#rBatch').value.trim(), ref = $('#rRef').value.trim(), note = $('#rNote').value.trim();
       if (qty <= 0 || !Number.isInteger(qty)) return toast('أدخل كمية صحيحة', 'err');
       if (!expiry) return toast('أدخل تاريخ الانتهاء', 'err');
       if (daysTo(expiry) < 0 && !await ask('تاريخ الانتهاء المدخل منتهٍ. هل تريد المتابعة؟')) return;
-      const ex = S.recvCart.find(l => l.itemId === item.id && l.batch === batch && l.expiry === expiry && l.ref === ref);
+      const ex = S.recvCart.find(l => l.itemId === item.id && l.batch === batch && l.expiry === expiry && l.ref === ref && (l.note || '') === note);
       if (ex) ex.qty += qty;
-      else S.recvCart.push({ itemId:item.id, unit:item.unit || '', name:item.name, qty, batch, expiry, ref });
+      else S.recvCart.push({ itemId:item.id, unit:item.unit || '', name:item.name, qty, batch, expiry, ref, note });
       drawCart(); $('#rForm').innerHTML = ''; beep();
       toast(`أضيف ${qty} من «${item.name}» إلى قائمة المراجعة`); $('#rScan').focus();
     });
