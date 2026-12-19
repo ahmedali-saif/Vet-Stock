@@ -356,8 +356,8 @@ window.addEventListener('online', () => { pushDraft(); pullDraft(); });
 window.addEventListener('focus', () => pullDraft());
 document.addEventListener('visibilitychange', () => { if (document.hidden) pushDraft(); else pullDraft(); });
 /* القائمة اعتُمدت سابقاً لكن الشبكة انقطعت قبل وصول الرد */
-async function alreadyDone(listKey, idKey){
-  if (await ask('سبق اعتماد هذه القائمة وحُفظت في النظام قبل انقطاع الاتصال، ولم تُحفظ مرة أخرى.\nراجع السجل للتأكد. هل تريد تفريغ القائمة الآن؟')) S[listKey] = [];
+async function alreadyDone(listKey, idKey, n=Infinity){
+  if (await ask('سبق اعتماد هذه القائمة وحُفظت في النظام قبل انقطاع الاتصال، ولم تُحفظ مرة أخرى.\nراجع السجل للتأكد. هل تريد تفريغ القائمة الآن؟')) S[listKey] = S[listKey].slice(n);
   S[idKey] = ''; saveDraft();
 }
 
@@ -590,7 +590,7 @@ function lotChange(map, { storeId, itemId, itemName, unit, batch, expiry, delta 
 }
 async function readLots(tx, map){
   const cur = {};
-  for (const c of map.values()){ const s = await tx.get(doc(db, 'lots', c.id)); cur[c.id] = s.exists() ? num(s.data().qty) : 0; }
+  await Promise.all([...map.values()].map(async c => { const s = await tx.get(doc(db, 'lots', c.id)); cur[c.id] = s.exists() ? num(s.data().qty) : 0; }));
   return cur;
 }
 function writeLots(tx, map, cur){
@@ -723,6 +723,151 @@ async function go(id){
   catch(e){ console.error(e); $('#main').innerHTML = `<div class="card"><b style="color:var(--bad)">حدث خطأ:</b> ${esc(errMsg(e))}</div>`; }
 }
 
+/* ---------- 1-أ) إضافة الكميات من ملف Excel دفعة واحدة ---------- */
+const IMP_COLS = {
+  name:  ['اسم الصنف *', /صنف|دواء|أدوية|ادوية|مادة|بيان|item|product|medicine|drug|description|name|اسم/i, /مورد|مستلم|supplier|وحد[ةه]/i],
+  qty:   ['الكمية *', /كمي|رصيد|عدد|qty|quantity|stock|balance/i, /حد|min/i],
+  expiry:['تاريخ الانتهاء *', /انتهاء|إنتهاء|صلاحي|exp/i, /انتاج|إنتاج|mfg|prod/i],
+  batch: ['رقم التشغيلة (Batch)', /تشغيل|باتش|batch|lot/i, null],
+  unit:  ['الوحدة', /وحد[ةه]|unit/i, null]
+};
+const OPENING = 'رصيد افتتاحي';
+function loadXLSX(){
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((ok, no) => {
+    const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+    s.onload = () => ok(); s.onerror = () => { s.remove(); no(new Error('تعذر تحميل مكتبة Excel، تحقق من الإنترنت')); }; document.head.appendChild(s);
+  });
+}
+const enDigits = v => String(v ?? '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+const normName = v => enDigits(v).toLowerCase().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
+/* تاريخ الانتهاء: خلية تاريخ أو نص (يوم/شهر/سنة). «شهر/سنة» فقط = آخر يوم في الشهر */
+function cellDate(c, d1904){
+  if (!c || c.v === '' || c.v == null) return { v:'' };
+  const mk = (y, m, d) => {
+    y = +y; m = +m; if (y < 100) y += 2000;
+    const last = new Date(y, m, 0).getDate(); d = d == null ? last : +d;
+    return y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= last ? `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}` : null;
+  };
+  if (c.t === 'n'){
+    const p = c.v > 30000 && c.v < 80000 ? XLSX.SSF.parse_date_code(c.v, { date1904:d1904 }) : null;
+    if (!p) return { v:null };
+    const fmt = String(c.z || '').replace(/"[^"]*"|\[[^\]]*\]/g, '');
+    return { v:mk(p.y, p.m, /[my]/i.test(fmt) && !/d/i.test(fmt) ? null : p.d), num:true };
+  }
+  const s = enDigits(c.v).trim().replace(/\s*([\/.\-])\s*/g, '$1'); let m;
+  if ((m = s.match(/^(\d{4})[\/.\-](\d{1,2})[\/.\-](\d{1,2})(?:[ T].*)?$/))) return { v:mk(m[1], m[2], m[3]), text:true };
+  if ((m = s.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4}|\d{2})$/))) return { v:mk(m[3], m[2], m[1]), text:true };
+  if ((m = s.match(/^(\d{1,2})[\/.\-](\d{4})$/))) return { v:mk(m[2], m[1]), text:true };
+  if ((m = s.match(/^(\d{4})[\/.\-](\d{1,2})$/))) return { v:mk(m[1], m[2]), text:true };
+  return { v:null };
+}
+function cellText(c){
+  if (!c || c.v == null) return '';
+  if (c.t === 'n' && !/^\d+$/.test(c.w || '') && Number.isInteger(c.v) && !/[dmy]/i.test(c.z || '')) return String(c.v);
+  return String(c.w ?? c.v).trim();
+}
+function cellQty(c){
+  if (!c || c.v == null || String(c.v).trim() === '') return 0;
+  return c.t === 'n' ? c.v : Number(enDigits(c.v).replace(/[,٬\s]/g, ''));
+}
+function sheetCells(ws){
+  if (!ws['!ref']) return [];
+  const R = XLSX.utils.decode_range(ws['!ref']), rows = [];
+  for (let r = R.s.r; r <= R.e.r; r++){ const a = []; for (let c = 0; c <= R.e.c; c++) a.push(ws[XLSX.utils.encode_cell({ r, c })]); a.no = r + 1; rows.push(a); }
+  for (const m of ws['!merges'] || []) for (let r = m.s.r; r <= m.e.r; r++) if (m.s.c === m.e.c && rows[r - R.s.r]) rows[r - R.s.r][m.s.c] = ws[XLSX.utils.encode_cell(m.s)];
+  return rows;
+}
+function guessCols(rows){
+  let best = { head:0, map:{}, n:0 };
+  rows.slice(0, 20).forEach((row, i) => {
+    const map = {}, used = new Set();
+    for (const k of ['qty','expiry','batch','unit','name']){
+      const c = row.findIndex((x, j) => !used.has(j) && x?.t === 's' && IMP_COLS[k][1].test(x.v) && !IMP_COLS[k][2]?.test(x.v));
+      if (c >= 0){ map[k] = c; used.add(c); }
+    }
+    const n = Object.keys(map).length; if (n > best.n) best = { head:i, map, n };
+  });
+  return best;
+}
+async function stockTemplate(){
+  await loadXLSX();
+  const ws = XLSX.utils.aoa_to_sheet([['الصنف','الوحدة','الكمية','تاريخ الانتهاء','رقم التشغيلة'], ...S.items.map(i => [i.name, i.unit || '', '', '', ''])]);
+  ws['!cols'] = [{ wch:45 }, { wch:12 }, { wch:10 }, { wch:16 }, { wch:18 }];
+  const wb = XLSX.utils.book_new(); wb.Workbook = { Views:[{ RTL:true }] };
+  XLSX.utils.book_append_sheet(wb, ws, 'الأرصدة'); XLSX.writeFile(wb, 'نموذج-الأرصدة.xlsx');
+}
+async function importStock(file, storeId, done){
+  await loadXLSX();
+  const wb = XLSX.read(await file.arrayBuffer(), { cellNF:true, cellText:true }), d1904 = !!wb.Workbook?.WBProps?.date1904;
+  const byName = {}; S.items.forEach(i => { const k = normName(i.name); byName[k] = k in byName ? null : i; });
+  let rows, g, good, unknown, choice = {};
+  openModal(`<h3>📂 استيراد الكميات من Excel</h3>
+    ${wb.SheetNames.length > 1 ? `<label>ورقة العمل<select id="imSheet">${wb.SheetNames.map((n, i) => `<option value="${i}">${esc(n)}</option>`).join('')}</select></label>` : ''}
+    <p class="muted">تأكد أن كل عمود مطابق لعمود ملفك:</p><div class="grid" id="imMap"></div><div id="imBody"></div>
+    <div class="row-end"><button class="btn ghost" id="imCancel">إلغاء</button><button class="btn" id="imOk">إضافة إلى قائمة المراجعة</button></div>`);
+  const parse = () => {
+    good = []; unknown = {}; const bad = []; let zero = 0, txt = 0, nums = 0; const col = g.map;
+    if (['name','qty','expiry'].some(k => col[k] == null)){ $('#imBody').innerHTML = '<p class="badge warn">حدد أعمدة الصنف والكمية وتاريخ الانتهاء</p>'; $('#imOk').disabled = true; return; }
+    for (const r of rows.slice(g.head + 1)){
+      const name = cellText(r[col.name]).replace(/\s+/g, ' '), qty = cellQty(r[col.qty]);
+      if (!name && !qty) continue;
+      if (qty === 0){ zero++; continue; }
+      const e = cellDate(r[col.expiry], d1904);
+      const why = !name ? 'بدون اسم صنف' : !(qty > 0) || !Number.isInteger(qty) ? 'كمية غير صحيحة' : e.v === '' ? 'بدون تاريخ انتهاء' : !e.v ? 'تاريخ غير مفهوم: ' + cellText(r[col.expiry]) : '';
+      if (why){ bad.push([r.no, name, why]); continue; }
+      if (e.text) txt++; if (e.num) nums++;
+      const key = normName(name), l = { key, name, qty, expiry:e.v, batch:col.batch == null ? '' : cellText(r[col.batch]), unit:col.unit == null ? '' : cellText(r[col.unit]) };
+      good.push(l); if (!byName[key]) unknown[key] ||= l;
+    }
+    const uk = Object.keys(unknown), expd = good.filter(l => daysTo(l.expiry) < 0).length;
+    const opts = `<option value="">— اختر —</option><option value="NEW">➕ إضافة كصنف جديد</option><option value="SKIP">تجاهل</option>${S.items.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join('')}`;
+    $('#imBody').innerHTML = `<div class="chips"><div class="chip ok"><b>${good.length}</b>سطر صالح</div><div class="chip"><b>${good.reduce((s, l) => s + l.qty, 0)}</b>إجمالي الوحدات</div>${bad.length ? `<div class="chip bad"><b>${bad.length}</b>سطر به خطأ</div>` : ''}${uk.length ? `<div class="chip warn"><b>${uk.length}</b>صنف غير معروف</div>` : ''}</div>
+      ${zero ? `<p class="muted">تُجوهل ${zero} سطر بدون كمية.</p>` : ''}${expd ? `<p class="badge warn">⚠️ ${expd} سطر منتهي الصلاحية</p>` : ''}
+      ${txt && nums ? '<p style="background:#fffbeb;border-radius:8px;padding:8px">⚠️ بعض التواريخ في ملفك نص وبعضها تاريخ. هذا يحدث أحياناً عندما يعكس Excel اليوم والشهر، فراجع التواريخ جيداً في القائمة.</p>' : ''}
+      ${good.length ? `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>مثال</th><th class="num">الكمية</th><th>الانتهاء (يوم/شهر/سنة)</th><th>التشغيلة</th></tr></thead><tbody>${good.slice(0, 4).map(l => `<tr><td>${esc(l.name)}</td><td class="num">${l.qty}</td><td>${fmtExp(l.expiry)}</td><td>${esc(l.batch || '—')}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${uk.length ? `<h4 style="margin:12px 0 6px">أصناف غير موجودة في النظام بنفس الاسم</h4><p class="muted">اربط كل اسم بصنفه الصحيح، أو أضفه كصنف جديد.</p><button class="btn sm ghost" id="imAllNew">➕ إضافة كل المتبقي كأصناف جديدة</button>
+        <div class="tbl-wrap" style="max-height:260px;overflow:auto"><table class="tbl sm"><tbody>${uk.map((k, i) => `<tr><td>${esc(unknown[k].name)}</td><td><select data-uk="${i}">${opts}</select></td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${bad.length ? `<h4 style="margin:12px 0 6px">أسطر لن تُستورد (صحّحها في Excel ثم أعد الاختيار)</h4><div class="tbl-wrap" style="max-height:200px;overflow:auto"><table class="tbl sm"><thead><tr><th>السطر</th><th>الصنف</th><th>السبب</th></tr></thead><tbody>${bad.map(b => `<tr><td>${b[0]}</td><td>${esc(b[1])}</td><td>${esc(b[2])}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+    $$('[data-uk]').forEach(s => { const k = uk[+s.dataset.uk]; s.value = choice[k] || ''; s.onchange = () => choice[k] = s.value; });
+    if ($('#imAllNew')) $('#imAllNew').onclick = () => $$('[data-uk]').forEach(s => { if (!s.value){ s.value = 'NEW'; choice[uk[+s.dataset.uk]] = 'NEW'; } });
+    $('#imOk').disabled = !good.length;
+  };
+  const setSheet = i => {
+    rows = sheetCells(wb.Sheets[wb.SheetNames[i]]); g = guessCols(rows);
+    const head = rows[g.head] || [];
+    $('#imMap').innerHTML = Object.entries(IMP_COLS).map(([k, [l]]) => `<label>${l}<select data-im="${k}"><option value="">— لا يوجد —</option>${head.map((c, j) => `<option value="${j}" ${g.map[k] === j ? 'selected' : ''}>${esc(cellText(c) || 'عمود ' + XLSX.utils.encode_col(j))}</option>`).join('')}</select></label>`).join('');
+    $$('[data-im]').forEach(s => s.onchange = () => { g.map[s.dataset.im] = s.value === '' ? undefined : +s.value; parse(); });
+    parse();
+  };
+  if ($('#imSheet')) $('#imSheet').onchange = e => setSheet(+e.target.value);
+  setSheet(0);
+  $('#imCancel').onclick = closeModal;
+  $('#imOk').onclick = e => busy(e.target, async () => {
+    const uk = Object.keys(unknown), left = uk.filter(k => !choice[k]).length;
+    if (left) return toast(`حدد ماذا تفعل بـ ${left} صنف غير معروف`, 'err');
+    const prev = await getDocs(query(collection(db, 'movements'), where('storeId', '==', storeId), where('refNo', '==', OPENING)));
+    if ((prev.size || S.recvCart.some(l => l.ref === OPENING)) && !await ask('سبق إضافة «رصيد افتتاحي» لهذا المخزن. الاستيراد مرة أخرى سيضيف الكميات فوق الموجودة. هل تريد المتابعة؟')) return;
+    const add = uk.filter(k => choice[k] === 'NEW'), made = {};
+    for (let i = 0; i < add.length; i += 400){
+      const b = writeBatch(db);
+      for (const k of add.slice(i, i + 400)){ const ref = doc(collection(db, 'items')); made[k] = ref.id; b.set(ref, { name:unknown[k].name, unit:unknown[k].unit, minQty:0, createdAt:serverTimestamp() }); }
+      await b.commit();
+      for (const k of add.slice(i, i + 400)) choice[k] = made[k];   // حتى لا تُضاف مرتين عند إعادة المحاولة
+    }
+    if (add.length){ await loadItems(); await assignCodes(S.items); }
+    let n = 0;
+    for (const l of good){
+      const it = byName[l.key] || S.itemsById[choice[l.key]]; if (!it) continue;
+      const ex = S.recvCart.find(x => x.itemId === it.id && x.batch === l.batch && x.expiry === l.expiry && x.ref === OPENING && !x.note);
+      if (ex) ex.qty += l.qty;
+      else S.recvCart.push({ itemId:it.id, unit:it.unit || '', name:it.name, qty:l.qty, batch:l.batch, expiry:l.expiry, ref:OPENING, note:'' });
+      n++;
+    }
+    closeModal(); done(); toast(`أضيف ${n} سطر إلى قائمة المراجعة. راجعها ثم اضغط «اعتماد الاستلام»`);
+  });
+}
+
 /* ---------- 1) استلام من المورد (المخزن المركزي) ---------- */
 async function pageReceive(){
   const st = requireStore('central'); if (!st) return;
@@ -730,6 +875,9 @@ async function pageReceive(){
     <div class="card"><h2>📥 استلام أدوية من المورد — ${esc(st.name)}</h2>
       ${scanBoxHTML('rScan')}
       <div id="rForm"></div>
+      <details class="newitem"><summary>📂 إضافة الكميات من ملف Excel دفعة واحدة</summary>
+        <p class="muted">الأعمدة المطلوبة: الصنف، الكمية، تاريخ الانتهاء، ورقم التشغيلة إن وُجد. تُضاف إلى قائمة المراجعة أولاً، ولا تدخل الرصيد إلا بعد الاعتماد.</p>
+        <div class="row"><input type="file" id="imFile" accept=".xlsx,.xls,.csv" class="inp" style="max-width:320px"><button class="btn" id="imRead">⬆ قراءة الملف</button><button class="btn ghost" id="imTpl">⬇ نموذج Excel بأصنافي</button></div></details>
     </div>
     <div class="card"><h3>📝 قائمة الاستلام — للمراجعة قبل الاعتماد</h3><div id="rCart"></div>
       <div class="row-end"><button class="btn ghost" id="rClear">تفريغ القائمة</button><button class="btn" id="rCommit">✔ اعتماد الاستلام</button></div></div>
@@ -766,12 +914,18 @@ async function pageReceive(){
       Object.assign(l, nw); closeModal(); drawCart(); toast('تم تعديل البند');
     };
   };
+  $('#imTpl').onclick = e => busy(e.target, stockTemplate);
+  $('#imRead').onclick = e => busy(e.target, async () => {
+    const f = $('#imFile').files[0]; if (!f) return toast('اختر ملف Excel أولاً', 'err');
+    await importStock(f, st.id, () => { if ($('#rCart')) drawCart(); else saveDraft(); });
+  });
   $('#rClear').onclick = async () => { if (S.recvCart.length && await ask('تفريغ قائمة الاستلام؟')){ S.recvCart = []; drawCart(); } };
   $('#rCommit').onclick = e => busy(e.target, async () => {
     if (!S.recvCart.length) return toast('قائمة الاستلام فارغة', 'err');
-    const cart = S.recvCart.map(l => ({ ...l }));
-    const total = cart.reduce((s,l) => s + l.qty, 0);
-    if (!await ask(`اعتماد استلام ${cart.length} بند بإجمالي ${total} وحدة؟\nستُضاف الكميات إلى رصيد «${st.name}».`)) return;
+    const count = S.recvCart.length, total = S.recvCart.reduce((s,l) => s + l.qty, 0);
+    if (!await ask(`اعتماد استلام ${count} بند بإجمالي ${total} وحدة؟\nستُضاف الكميات إلى رصيد «${st.name}».`)) return;
+    while (S.recvCart.length){   // القوائم الكبيرة تُعتمد على دفعات، وما لم يُعتمد يبقى في القائمة
+    const cart = S.recvCart.slice(0, 150).map(l => ({ ...l }));
     const rid = S.recvId ||= newId(), mark = 'recv_' + S.user.uid; saveDraft();
     const dup = await runTransaction(db, async tx => {
       const cRef = doc(db, 'meta', 'counters');
@@ -783,11 +937,12 @@ async function pageReceive(){
       for (const l of cart) addMove(tx, { type:'receive_supplier', storeId:st.id, storeName:st.name, itemId:l.itemId, itemName:l.name, batch:l.batch, expiry:l.expiry, qty:l.qty, refNo:l.ref, note:l.note || '' });
       tx.set(cRef, { [mark]:rid }, { merge:true });
     });
-    if (dup){ await alreadyDone('recvCart', 'recvId'); if ($('#rCart')) drawCart(); return; }
-    S.recvCart = []; saveDraft();
+    if (dup){ await alreadyDone('recvCart', 'recvId', cart.length); if ($('#rCart')) drawCart(); return; }
+    S.recvCart = S.recvCart.slice(cart.length); S.recvId = ''; saveDraft();
     S.recvLog.unshift(...cart.map(l => ({ ...l, at:new Date() })));
-    toast(`تم اعتماد استلام ${cart.length} بند`);
     if ($('#rCart')){ drawCart(); drawLog(); }
+    }
+    toast(`تم اعتماد استلام ${count} بند`);
   });
   const drawLog = () => {
     $('#rLog').innerHTML = S.recvLog.length ? `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th>ملاحظات</th><th></th></tr></thead><tbody>
