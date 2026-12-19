@@ -1397,6 +1397,11 @@ function openReceive(t, st){
 async function pageConsume(){
   const st = requireStore('sub'); if (!st) return;
   let lots = await getLots(st.id);
+  /* الجهات / الأغراض السابقة: تظهر كاقتراحات عند الكتابة */
+  const purKey = 'consPurs_' + st.id;
+  const oldPurs = () => { try { return JSON.parse(localStorage.getItem(purKey)) || []; } catch(e){ return []; } };
+  const purOpts = () => oldPurs().map(p => `<option value="${esc(p)}">`).join('');
+  const keepPur = p => { try { localStorage.setItem(purKey, JSON.stringify([p, ...oldPurs().filter(x => x !== p)].slice(0, 30))); } catch(e){} };
   const lotsOf = id => lots.filter(l => l.itemId === id), avail = id => availableOf(lotsOf(id));
   const nearest = id => lotsOf(id).find(l => (daysTo(l.expiry) ?? 1) >= 0)?.expiry || '';
   $('#main').innerHTML = `
@@ -1405,7 +1410,7 @@ async function pageConsume(){
       ${scanBoxHTML('cScan')}
       <button class="btn" id="cMulti" style="width:100%">☑️ اختيار عدة أصناف من القائمة</button></div>
     <div class="card"><h3>📝 قائمة الصرف</h3><div id="cCart"></div><p class="muted" id="cSum"></p>
-      <label>الجهة / الغرض *<input id="cPur" class="inp" placeholder="مثال: الحصة الشهرية — العيادة" value="${esc(S.consPur || '')}"></label>
+      <label>الجهة / الغرض *<input id="cPur" class="inp" list="cPurList" autocomplete="off" placeholder="مثال: الحصة الشهرية — العيادة" value="${esc(S.consPur || '')}"></label><datalist id="cPurList">${purOpts()}</datalist>
       <p class="muted">يُخصم من التشغيلة الأقرب انتهاءً أولاً، ولا يُصرف من المنتهي.</p>
       <div class="row-end"><button class="btn ghost" id="cClear">تفريغ القائمة</button><button class="btn" id="cSave">✔ تأكيد الصرف</button></div></div>
     <div class="card"><h3>عمليات الصرف في هذه الجلسة</h3><div id="cLog"></div></div>`;
@@ -1494,7 +1499,8 @@ async function pageConsume(){
     }).catch(err => { if ($('#cCart')) drawCart(); throw err; });
     if (dup){ S.consTry = []; await alreadyDone('consCart', 'consId'); }
     else {
-      S.consCart = []; S.consPur = ''; S.consTry = []; saveDraft();
+       S.consCart = []; S.consPur = ''; S.consTry = []; saveDraft();
+      keepPur(purpose); if ($('#cPurList')) $('#cPurList').innerHTML = purOpts();
       S.consLog.unshift(...cart.map(l => ({ at:new Date(), name:S.itemsById[l.itemId]?.name || l.name, qty:l.qty, purpose })));
       toast(`تم صرف ${cart.length} صنف بإجمالي ${total} وحدة`);
     }
