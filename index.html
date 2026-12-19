@@ -602,7 +602,9 @@ function writeLots(tx, map, cur){
   }
 }
 function addMove(tx, data){
-  tx.set(doc(collection(db, 'movements')), { ...data, by:S.user.uid, byName:S.profile.name || '', at:serverTimestamp() });
+  const ref = doc(collection(db, 'movements'));
+  tx.set(ref, { ...data, by:S.user.uid, byName:S.profile.name || '', at:serverTimestamp() });
+  return ref.id;
 }
 
 /* ---------- التعرف على الصنف من الباركود ---------- */
@@ -673,10 +675,10 @@ async function resolveScan(raw){
   beep();
   return { item, parsed:p };
 }
-function lotsTable(lots, used={}){
+function lotsTable(lots, used={}, edit=false){
   if (!lots.length) return '<p class="muted">لا يوجد رصيد لهذا الصنف في المخزن</p>';
-  return `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>التشغيلة</th><th>تاريخ الانتهاء</th><th class="num">المتوفر</th></tr></thead><tbody>
-    ${lots.map((l,i) => `<tr class="${(daysTo(l.expiry) ?? 1) < 0 ? 'row-bad' : ''}"><td>${esc(l.batch || '—')} ${i === 0 ? '' : ''}</td><td>${fmtExp(l.expiry)} ${expBadge(l.expiry)}</td><td class="num">${num(l.qty) - (used[l.id] || 0)}</td></tr>`).join('')}
+  return `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>التشغيلة</th><th>تاريخ الانتهاء</th><th class="num">المتوفر</th>${edit ? '<th></th>' : ''}</tr></thead><tbody>
+    ${lots.map((l,i) => `<tr class="${(daysTo(l.expiry) ?? 1) < 0 ? 'row-bad' : ''}"><td>${esc(l.batch || '—')} ${i === 0 ? '' : ''}</td><td>${fmtExp(l.expiry)} ${expBadge(l.expiry)}</td><td class="num">${num(l.qty) - (used[l.id] || 0)}</td>${edit ? `<td><button class="btn sm ghost" data-lot="${esc(l.id)}">✏️ تعديل</button>${l.editedAt ? `<br><small class="muted">${esc(editInfo(l))}</small>` : ''}</td>` : ''}</tr>`).join('')}
   </tbody></table></div>`;
 }
 function requireStore(type){
@@ -721,6 +723,115 @@ async function go(id){
   $('#main').innerHTML = '<div class="loading">جارٍ التحميل...</div>';
   try { await p.fn(); }
   catch(e){ console.error(e); $('#main').innerHTML = `<div class="card"><b style="color:var(--bad)">حدث خطأ:</b> ${esc(errMsg(e))}</div>`; }
+}
+
+/* ---------- تعديل الأرصدة وسجل الاستلام (مدير النظام فقط) ---------- */
+const isAdmin = () => role() === 'admin';
+const editStamp = (why, n) => ({ editNote:why, editedBy:S.user.uid, editedByName:S.profile.name || '', editedAt:serverTimestamp(), editCount:num(n) + 1 });
+const editInfo = x => x.editedAt ? `✏️ عُدّل بواسطة ${x.editedByName || ''} ${fmtTs(x.editedAt)}${x.editNote ? ' — السبب: ' + x.editNote : ''}` : '';
+const moveNotes = m => [m.void ? '🗑️ محذوف' : '', m.note, editInfo(m),
+  m.orig ? `قبل التعديل: ${m.orig.itemName} — كمية ${m.orig.qty} — تشغيلة ${m.orig.batch || '—'} — انتهاء ${fmtExp(m.orig.expiry)}${m.orig.refNo ? ' — ' + m.orig.refNo : ''}` : ''].filter(Boolean).join('\n');
+/* تعديل سطر استلام من المورد: يُصحَّح السجل والرصيد معاً، وتُحفظ القيم الأصلية */
+function editRecvMove(m, after){
+  if (!isAdmin()) return toast('التعديل لمدير النظام فقط', 'err');
+  openModal(`<h3>✏️ تعديل استلام من المورد</h3>
+    <div class="grid">
+      <label>الصنف *<select id="rmItem">${S.itemsById[m.itemId] ? '' : `<option value="${esc(m.itemId)}">${esc(m.itemName)}</option>`}${S.items.map(i => `<option value="${i.id}" ${i.id === m.itemId ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>
+      <label>الوحدة (للصنف كله)<input id="rmUnit" class="inp" value="${esc(S.itemsById[m.itemId]?.unit || '')}"></label>
+      <label>الكمية المستلمة *<input id="rmQty" type="number" min="1" class="inp big" value="${num(m.qty)}"></label>
+      <label>تاريخ الانتهاء *<input id="rmExp" type="date" class="inp" value="${esc(m.expiry || '')}"></label>
+      <label>رقم التشغيلة (Batch)<input id="rmBatch" class="inp" dir="ltr" value="${esc(m.batch || '')}"></label>
+      <label>المورد / رقم المستند<input id="rmRef" class="inp" value="${esc(m.refNo || '')}"></label>
+      <label>ملاحظات<input id="rmNote" class="inp" value="${esc(m.note || '')}"></label>
+    </div>
+    <label>سبب التعديل *<input id="rmWhy" class="inp"></label>
+    <p class="muted">يُعدَّل رصيد المخزن تلقائياً بحسب التغيير. الكميات التي صُرفت سابقاً تبقى في أذوناتها كما هي.</p>
+    <div class="row-end"><button class="btn danger" id="rmDel">حذف الاستلام</button><button class="btn ghost" id="rmCancel">إلغاء</button><button class="btn" id="rmSave">حفظ التعديل</button></div>`);
+  $('#rmItem').onchange = () => $('#rmUnit').value = S.itemsById[$('#rmItem').value]?.unit || '';
+  $('#rmCancel').onclick = closeModal;
+  const save = async del => {
+    const why = $('#rmWhy').value.trim(), it = S.itemsById[$('#rmItem').value], unit = $('#rmUnit').value.trim();
+    const nw = del ? { itemId:m.itemId, itemName:m.itemName, batch:m.batch || '', expiry:m.expiry || '', qty:0, refNo:m.refNo || '', note:m.note || '' }
+      : { itemId:$('#rmItem').value, itemName:it?.name || m.itemName, batch:$('#rmBatch').value.trim(), expiry:$('#rmExp').value, qty:num($('#rmQty').value), refNo:$('#rmRef').value.trim(), note:$('#rmNote').value.trim() };
+    if (!del && (nw.qty <= 0 || !Number.isInteger(nw.qty))) return toast('أدخل كمية صحيحة', 'err');
+    if (!del && !nw.expiry) return toast('أدخل تاريخ الانتهاء', 'err');
+    if (!why) return toast('اكتب سبب التعديل', 'err');
+    if (del && !await ask(`حذف استلام ${num(m.qty)} من «${m.itemName}»؟\nستُخصم الكمية من رصيد المخزن، ويبقى السطر في السجل بعلامة «محذوف».`)) return;
+    if (!del && nw.expiry !== m.expiry && daysTo(nw.expiry) < 0 && !await ask('تاريخ الانتهاء المدخل منتهٍ. هل تريد المتابعة؟')) return;
+    const ref = doc(db, 'movements', m.id), newUnit = !del && it && unit !== (it.unit || '');
+    await runTransaction(db, async tx => {
+      const o = (await tx.get(ref)).data();
+      if (!o || o.void || num(o.editCount) !== num(m.editCount)) throw new Error('تغيّر هذا السطر من جهاز آخر، أعد فتح السجل');
+      const map = new Map(), oq = num(o.qty), base = { storeId:o.storeId, delta:0 };
+      const a = lotId(o.storeId, o.itemId, o.batch, o.expiry), b = lotId(o.storeId, nw.itemId, nw.batch, nw.expiry);
+      lotChange(map, { ...base, itemId:o.itemId, itemName:o.itemName, unit:S.itemsById[o.itemId]?.unit, batch:o.batch, expiry:o.expiry });
+      lotChange(map, { ...base, itemId:nw.itemId, itemName:nw.itemName, unit:del ? it?.unit : unit, batch:nw.batch, expiry:nw.expiry });
+      const cur = await readLots(tx, map);
+      if (a === b) map.get(a).delta = nw.qty - oq;
+      else {   // يُنقل المتبقي فقط من هذا الاستلام إلى التشغيلة المصححة
+        const rem = Math.min(cur[a], oq), to = rem + nw.qty - oq;
+        if (to < 0) throw new Error(`لا يمكن تقليل الكمية إلى ${nw.qty}، لأن ${oq - rem} منها صُرفت`);
+        map.get(a).delta = -rem; map.get(b).delta = to;
+      }
+      writeLots(tx, map, cur);
+      tx.update(ref, { ...nw, ...(del ? { void:true } : {}), ...editStamp(why, o.editCount),
+        orig:o.orig || { itemName:o.itemName, batch:o.batch || '', expiry:o.expiry || '', qty:oq, refNo:o.refNo || '' } });
+      if (newUnit) tx.update(doc(db, 'items', it.id), { unit });
+    });
+    if (newUnit) it.unit = unit;
+    closeModal(); await after(nw, del); toast(del ? 'تم حذف الاستلام' : 'تم حفظ التعديل وتصحيح الرصيد');
+  };
+  $('#rmSave').onclick = e => busy(e.target, () => save(false));
+  $('#rmDel').onclick = e => busy(e.target, () => save(true));
+}
+/* تعديل تشغيلة من صفحة الأرصدة: تصحيح الجرد أو بيانات التشغيلة والصنف */
+async function editLot(l, after){
+  if (!isAdmin()) return toast('التعديل لمدير النظام فقط', 'err');
+  const it = S.itemsById[l.itemId], snap = await getDocs(query(collection(db, 'movements'), where('storeId', '==', l.storeId), where('type', '==', 'receive_supplier'), where('itemId', '==', l.itemId)));
+  const recs = snap.docs.map(d => ({ id:d.id, ...d.data() })).filter(m => num(m.qty) > 0 && lotId(m.storeId, m.itemId, m.batch, m.expiry) === l.id);
+  const refs = [...new Set(recs.map(m => m.refNo || ''))], ref0 = refs.length === 1 ? refs[0] : '';
+  openModal(`<h3>✏️ تعديل الرصيد — ${esc(storeName(l.storeId))}</h3>
+    <div class="grid">
+      <label>اسم الصنف (في كل المخازن) *<input id="elName" class="inp" value="${esc(it?.name || l.itemName)}" ${it ? '' : 'disabled'}></label>
+      <label>الوحدة (للصنف كله)<input id="elUnit" class="inp" value="${esc(it?.unit || l.unit || '')}" ${it ? '' : 'disabled'}></label>
+      <label>الكمية الموجودة فعلياً *<input id="elQty" type="number" min="0" class="inp big" value="${num(l.qty)}"></label>
+      <label>تاريخ الانتهاء *<input id="elExp" type="date" class="inp" value="${esc(l.expiry || '')}"></label>
+      <label>رقم التشغيلة (Batch)<input id="elBatch" class="inp" dir="ltr" value="${esc(l.batch || '')}"></label>
+      ${recs.length ? `<label>المورد / رقم المستند<input id="elRef" class="inp" value="${esc(ref0)}" placeholder="${refs.length > 1 ? 'أكثر من مورد، اتركه فارغاً لإبقائهم' : ''}"></label>` : ''}
+    </div>
+    <label>سبب التعديل *<input id="elWhy" class="inp" placeholder="مثال: تصحيح بعد الجرد"></label>
+    <p class="muted">${recs.length ? 'تصحيح التشغيلة أو التاريخ أو المورد يُطبَّق أيضاً على سجل الاستلام. أما تغيير الكمية فيصحح الرصيد فقط.' : 'يُطبَّق التعديل على رصيد هذا المخزن فقط.'}</p>
+    <div class="row-end"><button class="btn ghost" id="elCancel">إلغاء</button><button class="btn" id="elSave">حفظ التعديل</button></div>`);
+  $('#elCancel').onclick = closeModal;
+  $('#elSave').onclick = e => busy(e.target, async () => {
+    const name = $('#elName').value.trim(), unit = $('#elUnit').value.trim(), raw = $('#elQty').value, qty = num(raw), expiry = $('#elExp').value, batch = $('#elBatch').value.trim(), why = $('#elWhy').value.trim();
+    const refNo = $('#elRef')?.value.trim() ?? '', newRef = recs.length > 0 && refNo !== ref0;
+    if (!name) return toast('اكتب اسم الصنف', 'err');
+    if (it && S.items.some(i => i.id !== it.id && i.name === name)) return toast('يوجد صنف آخر بنفس الاسم', 'err');
+    if (raw === '' || qty < 0 || !Number.isInteger(qty)) return toast('أدخل كمية صحيحة', 'err');
+    if (!expiry && l.expiry) return toast('أدخل تاريخ الانتهاء', 'err');
+    if (!why) return toast('اكتب سبب التعديل', 'err');
+    const newItem = it && (name !== it.name || unit !== (it.unit || '')), moved = batch !== (l.batch || '') || expiry !== (l.expiry || '');
+    if (!newItem && !moved && !newRef && qty === num(l.qty)) return closeModal();
+    if (expiry !== l.expiry && daysTo(expiry) < 0 && !await ask('تاريخ الانتهاء المدخل منتهٍ. هل تريد المتابعة؟')) return;
+    const nid = lotId(l.storeId, l.itemId, batch, expiry);
+    await runTransaction(db, async tx => {
+      const map = new Map(), b = { storeId:l.storeId, itemId:l.itemId, itemName:name, unit, delta:0 };
+      lotChange(map, { ...b, batch:l.batch, expiry:l.expiry }); lotChange(map, { ...b, batch, expiry });
+      const cur = await readLots(tx, map);
+      if (cur[l.id] !== num(l.qty)) throw new Error(`تغيّر الرصيد أثناء التعديل (أصبح ${cur[l.id]})، أعد فتح الصنف`);
+      if (nid === l.id){ Object.assign(map.get(nid), { batch, delta:qty - cur[l.id] }); }
+      else { map.get(l.id).delta = -cur[l.id]; map.get(nid).delta = qty; }
+      writeLots(tx, map, cur);
+      tx.set(doc(db, 'lots', nid), editStamp(why, l.editCount), { merge:true });
+      for (const c of map.values()) if (c.delta) addMove(tx, { type:'stock_edit', storeId:c.storeId, storeName:storeName(c.storeId), itemId:c.itemId, itemName:name, batch:c.batch, expiry:c.expiry, qty:c.delta, note:why });
+      if (moved || newRef) for (const m of recs) tx.update(doc(db, 'movements', m.id), { batch, expiry, ...(newRef ? { refNo } : {}), ...editStamp(why, m.editCount),
+        orig:m.orig || { itemName:m.itemName, batch:m.batch || '', expiry:m.expiry || '', qty:num(m.qty), refNo:m.refNo || '' } });
+      if (newItem) tx.update(doc(db, 'items', it.id), { name, unit });
+    });
+    if (newItem){ it.name = name; it.unit = unit; S.items.sort((a,b) => a.name.localeCompare(b.name, 'ar')); }
+    closeModal(); await after(); toast('تم حفظ التعديل');
+  });
 }
 
 /* ---------- 1-أ) إضافة الكميات من ملف Excel دفعة واحدة ---------- */
@@ -934,7 +1045,7 @@ async function pageReceive(){
       for (const l of cart) lotChange(map, { storeId:st.id, itemId:l.itemId, itemName:l.name, unit:l.unit, batch:l.batch, expiry:l.expiry, delta:l.qty });
       const cur = await readLots(tx, map);
       writeLots(tx, map, cur);
-      for (const l of cart) addMove(tx, { type:'receive_supplier', storeId:st.id, storeName:st.name, itemId:l.itemId, itemName:l.name, batch:l.batch, expiry:l.expiry, qty:l.qty, refNo:l.ref, note:l.note || '' });
+      for (const l of cart) l.id = addMove(tx, { type:'receive_supplier', storeId:st.id, storeName:st.name, itemId:l.itemId, itemName:l.name, batch:l.batch, expiry:l.expiry, qty:l.qty, refNo:l.ref, note:l.note || '' });
       tx.set(cRef, { [mark]:rid }, { merge:true });
     });
     if (dup){ await alreadyDone('recvCart', 'recvId', cart.length); if ($('#rCart')) drawCart(); return; }
@@ -947,51 +1058,20 @@ async function pageReceive(){
   const drawLog = () => {
     $('#rLog').innerHTML = S.recvLog.length ? `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th>ملاحظات</th><th></th></tr></thead><tbody>
       ${S.recvLog.map((r,i) => `<tr><td>${fmtTs(r.at)}</td><td>${esc(r.name)}</td><td class="num">${r.qty}</td><td>${esc(r.batch || '—')}</td><td>${fmtExp(r.expiry)}</td><td>${esc(r.ref || '')}</td>${noteCell(r.note)}
-        <td class="row"><button class="btn sm ghost" data-rle="${i}">تعديل</button><button class="btn sm danger" data-rld="${i}">حذف</button></td></tr>`).join('')}
+        <td>${isAdmin() ? `<button class="btn sm ghost" data-rle="${i}">✏️ تعديل</button>` : ''}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="muted">لم يتم استلام شيء بعد</p>';
   };
   drawLog();
-    const fixRecv = async (r, nw) => {   // nw = null للحذف
-    await runTransaction(db, async tx => {
-      const map = new Map();
-      lotChange(map, { storeId:st.id, itemId:r.itemId, itemName:r.name, unit:r.unit, batch:r.batch, expiry:r.expiry, delta:-r.qty });
-      if (nw) lotChange(map, { storeId:st.id, itemId:r.itemId, itemName:r.name, unit:r.unit, batch:nw.batch, expiry:nw.expiry, delta:nw.qty });
-      const cur = await readLots(tx, map);
-      writeLots(tx, map, cur);
-      const base = { type:'receive_supplier', storeId:st.id, storeName:st.name, itemId:r.itemId, itemName:r.name };
-      addMove(tx, { ...base, batch:r.batch, expiry:r.expiry, qty:-r.qty, refNo:r.ref, note:nw ? 'تعديل استلام (إلغاء القيد السابق)' : 'حذف استلام' });
-      if (nw) addMove(tx, { ...base, batch:nw.batch, expiry:nw.expiry, qty:nw.qty, refNo:nw.ref, note:(nw.note ? nw.note + ' — ' : '') + 'تعديل استلام (القيد الجديد)' });
-    });
-  };
   $('#rLog').onclick = async e => {
-    const b = e.target.closest('[data-rle],[data-rld]'); if (!b) return;
-    const i = +(b.dataset.rle ?? b.dataset.rld), r = S.recvLog[i]; if (!r) return;
-    if (!r.itemId) return toast('لا يمكن تعديل هذا السطر، حدّث الصفحة', 'err');
-    if (b.dataset.rld != null){
-      if (!await ask(`حذف استلام ${r.qty} من «${r.name}»؟\nستُخصم الكمية من رصيد المخزن.`)) return;
-      try { await fixRecv(r, null); S.recvLog.splice(i, 1); drawLog(); toast('تم حذف الاستلام'); }
-      catch(err){ toast(errMsg(err), 'err'); }
-      return;
-    }
-    openModal(`<h3>تعديل استلام «${esc(r.name)}»</h3>
-      <div class="grid">
-        <label>الكمية *<input id="reQty" type="number" min="1" class="inp big" value="${r.qty}"></label>
-        <label>تاريخ الانتهاء *<input id="reExp" type="date" class="inp df" placeholder="يوم / شهر / سنة" value="${esc(r.expiry || '')}"></label>
-        <label>رقم التشغيلة (Batch)<input id="reBatch" class="inp" dir="ltr" value="${esc(r.batch || '')}"></label>
-        <label>المورد / رقم المستند<input id="reRef" class="inp" value="${esc(r.ref || '')}"></label>
-        <label>ملاحظات<input id="reNote" class="inp" value="${esc(r.note || '')}"></label>
-      </div>
-      <div class="row-end"><button class="btn ghost" id="reCancel">إلغاء</button><button class="btn" id="reSave">حفظ التعديل</button></div>`);
-    $('#reQty').focus(); $('#reQty').select();
-    $('#reCancel').onclick = closeModal;
-    $('#reSave').onclick = ev => busy(ev.target, async () => {
-      const nw = { qty:num($('#reQty').value), expiry:$('#reExp').value, batch:$('#reBatch').value.trim(), ref:$('#reRef').value.trim(), note:$('#reNote').value.trim() };
-      if (nw.qty <= 0 || !Number.isInteger(nw.qty)) return toast('أدخل كمية صحيحة', 'err');
-      if (!nw.expiry) return toast('أدخل تاريخ الانتهاء', 'err');
-      if (nw.qty === r.qty && nw.expiry === r.expiry && nw.batch === r.batch && nw.ref === r.ref && nw.note === (r.note || '')) return closeModal();
-      await fixRecv(r, nw);
-      Object.assign(r, nw); closeModal(); drawLog(); toast(`تم تعديل استلام «${r.name}»`);
-    });
+    const b = e.target.closest('[data-rle]'), r = b && S.recvLog[+b.dataset.rle]; if (!r) return;
+    try {
+      const s = await getDoc(doc(db, 'movements', r.id));
+      editRecvMove({ id:s.id, ...s.data() }, (nw, del) => {
+        if (del) S.recvLog.splice(S.recvLog.indexOf(r), 1);
+        else Object.assign(r, { itemId:nw.itemId, name:nw.itemName, qty:nw.qty, batch:nw.batch, expiry:nw.expiry, ref:nw.refNo, note:nw.note });
+        if ($('#rLog')) drawLog();
+      });
+    } catch(err){ toast(errMsg(err), 'err'); }
   };
   const showForm = async (item, parsed={}) => {
     const lots = await getLots(st.id, item.id);
@@ -1037,6 +1117,10 @@ async function pageRecvLog(){
       <label>بحث<input id="rlQ" class="inp" placeholder="الصنف / التشغيلة / المورد / المستلم..."></label>
       <label>&nbsp;<button class="btn ghost" id="rlCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
     </div><div id="rlBody"></div></div>`;
+  /* سطور أُلغيت بالطريقة القديمة (قيد سالب مقابل): لا تُعدَّل */
+  const off = new Set(), same = (a, b) => a.itemId === b.itemId && (a.batch || '') === (b.batch || '') && a.expiry === b.expiry && num(a.qty) === -num(b.qty);
+  all.filter(m => num(m.qty) < 0).forEach(n => { off.add(n.id); const p = all.find(m => num(m.qty) > 0 && !off.has(m.id) && same(m, n)); if (p) off.add(p.id); });
+  const nameOf = m => S.itemsById[m.itemId]?.name || m.itemName, unitOf = m => S.itemsById[m.itemId]?.unit || '';
   let view = [];
   const draw = () => {
     const q = $('#rlQ').value.trim().toLowerCase(), f = $('#rlFrom').value, t = $('#rlTo').value;
@@ -1046,21 +1130,25 @@ async function pageRecvLog(){
       const d = m.at?.toDate ? m.at.toDate().toLocaleDateString('en-CA') : '';
       if (f && d < f) return false;
       if (t && d > t) return false;
-      return !q || [m.itemName, m.batch, m.refNo, m.note, m.byName].some(v => String(v || '').toLowerCase().includes(q));
+      return !q || [nameOf(m), m.batch, m.refNo, moveNotes(m), m.byName].some(v => String(v || '').toLowerCase().includes(q));
     });
     const total = view.reduce((s,m) => s + num(m.qty), 0);
     $('#rlBody').innerHTML = view.length ? `<p class="muted">عدد العمليات: ${view.length} — إجمالي الوحدات: ${total}</p>
-      <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th>ملاحظات</th><th>بواسطة</th></tr></thead><tbody>
-      ${view.map(m => `<tr><td>${fmtTs(m.at)}</td><td>${esc(m.itemName)}</td><td class="num">${num(m.qty)}</td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(m.refNo || '')}</td>${noteCell(m.note)}<td>${esc(m.byName || '')}</td></tr>`).join('')}
+      <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th>ملاحظات</th><th>بواسطة</th>${isAdmin() ? '<th></th>' : ''}</tr></thead><tbody>
+      ${view.map(m => `<tr class="${m.void ? 'row-bad' : ''}"><td>${fmtTs(m.at)}</td><td>${esc(nameOf(m))} <small class="muted">${esc(unitOf(m))}</small></td><td class="num">${num(m.qty)}</td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(m.refNo || '')}</td>${noteCell(moveNotes(m))}<td>${esc(m.byName || '')}</td>${isAdmin() ? `<td>${m.void || off.has(m.id) ? '' : `<button class="btn sm ghost" data-rme="${m.id}">✏️ تعديل</button>`}</td>` : ''}</tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">لا توجد عمليات استلام مطابقة</p>';
   };
   draw();
+  $('#rlBody').onclick = e => {
+    const b = e.target.closest('[data-rme]'), m = b && all.find(x => x.id === b.dataset.rme); if (!m) return;
+    editRecvMove(m, async () => { const s = await getDoc(doc(db, 'movements', m.id)); Object.assign(m, s.data()); if ($('#rlBody')) draw(); });
+  };
   ['rlFrom','rlTo','rlQ'].forEach(id => $('#' + id).addEventListener('input', draw));
   $('#rlClr').onclick = e => { e.preventDefault(); ['#rlFrom','#rlTo'].forEach(s => { $(s).value = ''; $(s).type = 'text'; }); draw(); };
   $('#rlCsv').onclick = () => {
     if (!view.length) return toast('لا توجد بيانات للتصدير', 'err');
-    const rows = [['التاريخ','الصنف','الكمية','التشغيلة','الانتهاء','المورد/المستند','ملاحظات','بواسطة']];
-    view.forEach(m => rows.push([fmtTs(m.at), m.itemName, num(m.qty), m.batch, fmtExp(m.expiry), m.refNo, m.note, m.byName]));
+    const rows = [['التاريخ','الصنف','الوحدة','الكمية','التشغيلة','الانتهاء','المورد/المستند','ملاحظات','بواسطة']];
+    view.forEach(m => rows.push([fmtTs(m.at), nameOf(m), unitOf(m), num(m.qty), m.batch, fmtExp(m.expiry), m.refNo, moveNotes(m), m.byName]));
     downloadCSV(`سجل-الاستلام-${new Date().toISOString().slice(0,10)}.csv`, rows);
   };
 }
@@ -1710,13 +1798,13 @@ async function pageStock(){
         (f === 'all' || (f === 'avail' && r.usable > 0) || (f === 'low' && isLow(r)) || (f === 'near' && r.near > 0) || (f === 'exp' && r.expired > 0)));
       data.view = rows;
       $('#sBody').innerHTML = `<div class="chips"><div class="chip ok"><b>${c.avail}</b>صنف متوفر</div><div class="chip warn"><b>${c.low}</b>تحت الحد / نفد</div><div class="chip warn"><b>${c.near}</b>قريب الانتهاء</div><div class="chip bad"><b>${c.exp}</b>به كميات منتهية</div></div>
-        <p class="muted">اضغط على أي صنف لعرض تشغيلاته.</p>
+        <p class="muted">اضغط على أي صنف لعرض تشغيلاته${isAdmin() ? ' وتعديلها' : ''}.</p>
         <div class="tbl-wrap"><table class="tbl"><thead><tr><th>الصنف</th><th>الوحدة</th><th class="num">الرصيد الصالح</th><th class="num">منتهي</th><th>أقرب انتهاء</th><th>الحالة</th></tr></thead><tbody>
         ${rows.map(r => `<tr data-x="${r.itemId}"><td><b>${esc(r.name)}</b></td><td>${esc(r.unit)}</td><td class="num"><b>${r.usable}</b></td><td class="num">${r.expired || ''}</td>
           <td>${r.nearest ? fmtExp(r.nearest) + ' ' + expBadge(r.nearest) : '—'}</td>
           <td>${r.usable === 0 ? '<span class="badge bad">نفد</span>' : (r.min > 0 && r.usable <= r.min ? '<span class="badge warn">تحت حد الطلب</span>' : '<span class="badge ok">متوفر</span>')}
               ${r.expired ? ' <span class="badge bad">به منتهي</span>' : ''}</td></tr>
-          <tr id="d_${r.itemId}" hidden><td colspan="6" style="background:#f8fafc">${lotsTable(r.lots)}</td></tr>`).join('')}
+          <tr id="d_${r.itemId}" hidden><td colspan="6" style="background:#f8fafc">${lotsTable(r.lots, {}, isAdmin())}</td></tr>`).join('')}
         </tbody></table></div>`;
     } else {
       const g = {};
@@ -1745,7 +1833,10 @@ async function pageStock(){
   };
   $('#sStore').onchange = () => load().catch(e => toast(errMsg(e), 'err'));
   $('#sQ').oninput = draw; $('#sF').onchange = draw;
-  $('#sBody').onclick = e => { const tr = e.target.closest('tr[data-x]'); if (!tr) return; const d = document.getElementById('d_' + tr.dataset.x); if (d) d.hidden = !d.hidden; };
+  $('#sBody').onclick = e => {
+    const lb = e.target.closest('[data-lot]'), lot = lb && data.lots.find(l => l.id === lb.dataset.lot);
+    if (lot) return editLot(lot, async () => { await load(); const d = document.getElementById('d_' + lot.itemId); if (d) d.hidden = false; }).catch(err => toast(errMsg(err), 'err'));
+    const tr = e.target.closest('tr[data-x]'); if (!tr) return; const d = document.getElementById('d_' + tr.dataset.x); if (d) d.hidden = !d.hidden; };
   $('#sCsv').onclick = () => {
     if (!data?.view) return;
     const date = new Date().toISOString().slice(0,10);
@@ -1803,7 +1894,7 @@ async function pageItems(){
     $('#itBody').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th><input type="checkbox" id="itAll" title="تحديد الكل الظاهر" ${rows.length && rows.every(i => S.lblSel.has(i.id)) ? 'checked' : ''}></th><th>الصنف</th><th>الرمز الداخلي</th><th>الفئة</th><th>الوحدة</th><th class="num">حد الطلب</th><th>باركود المصنع</th><th></th></tr></thead><tbody>
       ${rows.map(i => `<tr><td><input type="checkbox" data-sel="${i.id}" ${S.lblSel.has(i.id) ? 'checked' : ''}></td><td><b>${esc(i.name)}</b></td><td><span class="mono">${esc(i.code || '—')}</span></td><td>${esc(i.category || '')}</td><td>${esc(i.unit || '')}</td><td class="num">${num(i.minQty)}</td>
         <td>${(byItem[i.id] || []).filter(c => c !== i.code).map(c => `<span class="bc">${esc(c)}<button data-unlink="${esc(c)}" title="فك الربط">×</button></span>`).join('') || '<span class="muted">—</span>'}</td>
-        <td class="row"><button class="btn sm" data-link="${i.id}">＋ باركود</button><button class="btn sm ghost" data-edit="${i.id}">تعديل</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">لا توجد أصناف</td></tr>'}
+        <td class="row"><button class="btn sm" data-link="${i.id}">＋ باركود</button>${isAdmin() ? `<button class="btn sm ghost" data-edit="${i.id}">تعديل</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">لا توجد أصناف</td></tr>'}
     </tbody></table></div>`;
   };
   S.lblSel = S.lblSel || new Set();
@@ -1965,6 +2056,7 @@ function linkForItem(item){
   });
 }
 function editItem(item, after){
+  if (!isAdmin()) return toast('التعديل لمدير النظام فقط', 'err');
   openModal(`<h3>تعديل الصنف</h3>
     <div class="grid"><label>اسم الصنف<input id="eName" class="inp" value="${esc(item.name)}"></label>
     <label>الوحدة<input id="eUnit" class="inp" value="${esc(item.unit || '')}"></label>
