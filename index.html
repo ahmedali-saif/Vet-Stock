@@ -227,7 +227,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
-const S = { user:null, profile:null, stores:[], storesById:{}, items:[], itemsById:{}, cart:[], recvCart:[], recvLog:[], consLog:[], page:'' };
+const S = { user:null, profile:null, stores:[], storesById:{}, items:[], itemsById:{}, cart:[], recvCart:[], consCart:[], recvLog:[], consLog:[], page:'' };
 const ROLE_LABEL = { admin:'مدير النظام', central:'أمين المخزن المركزي', head:'رئيس القسم', sub:'أمين مخزن فرعي', pending:'بانتظار التفعيل' };
 const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'], external:['صرف خارجي','info'] };
 /* الصرف الداخلي: جهات غير المخازن الفرعية */
@@ -246,7 +246,7 @@ const noteCell = v => `<td style="white-space:pre-line;min-width:170px">${esc(v 
 const sigSlots = t => t.external ? { ...SIG_SLOTS, receiver:'المُستلِم من الجهة' } : SIG_SLOTS;
 
 /* ---------- حفظ القوائم غير المعتمدة: على الجهاز + مزامنة بين أجهزة المستخدم نفسه ---------- */
-const DRAFT = ['cart','recvCart','dTo','ext','dNote','cartId','recvId'];
+const DRAFT = ['cart','recvCart','dTo','ext','dNote','cartId','recvId','consCart','consPur','consId','consTry'];
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 const DEV = newId();   // معرّف هذه النافذة
 let SY = {};           // last: آخر نسخة، base: رقم آخر نسخة سحابية معروفة، dirty: يوجد ما لم يُرفع
@@ -254,6 +254,7 @@ const draftText = () => JSON.stringify(Object.fromEntries(DRAFT.map(k => [k, S[k
 function fillDraft(d){
   S.cart = d.cart || []; S.recvCart = d.recvCart || []; S.dTo = d.dTo || ''; S.ext = d.ext || {};
   S.dNote = d.dNote || ''; S.cartId = d.cartId || ''; S.recvId = d.recvId || '';
+  S.consCart = d.consCart || []; S.consPur = d.consPur || ''; S.consId = d.consId || ''; S.consTry = d.consTry || [];
   SY.last = draftText();
 }
 function storeLocal(){
@@ -264,6 +265,8 @@ function saveDraft(){
   if (!S.user) return;
   S.cartId = S.cart.length ? S.cartId || newId() : '';
   S.recvId = S.recvCart.length ? S.recvId || newId() : '';
+  S.consId = S.consCart.length ? S.consId || newId() : '';
+  if (!S.consId) S.consTry = [];
   const t = draftText(); if (t === SY.last) return;
   SY.last = t; SY.dirty = true; storeLocal();
   clearTimeout(SY.timer); SY.timer = setTimeout(pushDraft, 400);
@@ -1381,46 +1384,116 @@ function openReceive(t, st){
 /* ---------- 4) صرف داخلي (المخزن الفرعي) ---------- */
 async function pageConsume(){
   const st = requireStore('sub'); if (!st) return;
+  let lots = await getLots(st.id);
+  const lotsOf = id => lots.filter(l => l.itemId === id), avail = id => availableOf(lotsOf(id));
+  const nearest = id => lotsOf(id).find(l => (daysTo(l.expiry) ?? 1) >= 0)?.expiry || '';
   $('#main').innerHTML = `
     <div class="card"><h2>📤 صرف داخلي — ${esc(st.name)}</h2>
-      <p class="muted">للصرف إلى العيادة أو الحملات الميدانية أو المربين. يُخصم من التشغيلة الأقرب انتهاءً أولاً.</p>
-      ${scanBoxHTML('cScan')}<div id="cItem"></div></div>
+      <p class="muted">للصرف إلى العيادة أو الحملات الميدانية أو المربين. اختر الأصناف، ثم اكتب الكميات، ثم أكّد الصرف مرة واحدة.</p>
+      ${scanBoxHTML('cScan')}
+      <button class="btn" id="cMulti" style="width:100%">☑️ اختيار عدة أصناف من القائمة</button></div>
+    <div class="card"><h3>📝 قائمة الصرف</h3><div id="cCart"></div><p class="muted" id="cSum"></p>
+      <label>الجهة / الغرض *<input id="cPur" class="inp" placeholder="مثال: الحصة الشهرية — العيادة" value="${esc(S.consPur || '')}"></label>
+      <p class="muted">يُخصم من التشغيلة الأقرب انتهاءً أولاً، ولا يُصرف من المنتهي.</p>
+      <div class="row-end"><button class="btn ghost" id="cClear">تفريغ القائمة</button><button class="btn" id="cSave">✔ تأكيد الصرف</button></div></div>
     <div class="card"><h3>عمليات الصرف في هذه الجلسة</h3><div id="cLog"></div></div>`;
   const drawLog = () => {
     $('#cLog').innerHTML = S.consLog.length ? `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>الجهة / الغرض</th></tr></thead><tbody>
       ${S.consLog.map(r => `<tr><td>${fmtTs(r.at)}</td><td>${esc(r.name)}</td><td class="num">${r.qty}</td><td>${esc(r.purpose)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">لا يوجد</p>';
   };
-  drawLog();
-  const showItem = async item => {
-    const lots = await getLots(st.id, item.id);
-    const avail = availableOf(lots);
-    $('#cItem').innerHTML = `<div class="item-card">
-      <div class="item-head"><div><b>${esc(item.name)}</b> <small class="muted">${esc(item.unit || '')}</small></div><div>المتاح: <b>${avail}</b></div></div>
-      ${lotsTable(lots)}
-      <div class="grid"><label>الكمية *<input id="cQty" type="number" min="1" class="inp big"></label>
-      <label>الجهة / الغرض *<input id="cPur" class="inp" placeholder="مثال: حملة تحصين — ولاية صحم"></label></div>
-      <div class="row-end"><button class="btn ghost" id="cCancel">إلغاء</button><button class="btn" id="cSave">✔ حفظ الصرف</button></div></div>`;
-    $('#cQty').focus();
-    $('#cCancel').onclick = () => { $('#cItem').innerHTML = ''; $('#cScan').focus(); };
-    $('#cSave').onclick = e => busy(e.target, async () => {
-      const qty = num($('#cQty').value), purpose = $('#cPur').value.trim();
-      if (qty <= 0 || !Number.isInteger(qty)) return toast('أدخل كمية صحيحة', 'err');
-      if (!purpose) return toast('اكتب الجهة أو الغرض', 'err');
-      const a = allocate(lots, qty);
-      if (a.short > 0) return toast(`الكمية غير كافية. المتاح ${avail} فقط`, 'err');
-      await runTransaction(db, async tx => {
-        const map = new Map();
-        for (const x of a.lines) lotChange(map, { storeId:st.id, itemId:item.id, itemName:item.name, unit:item.unit, batch:x.lot.batch, expiry:x.lot.expiry, delta:-x.qty });
-        const cur = await readLots(tx, map);
-        writeLots(tx, map, cur);
-        for (const x of a.lines) addMove(tx, { type:'consume', storeId:st.id, storeName:st.name, itemId:item.id, itemName:item.name, batch:x.lot.batch || '', expiry:x.lot.expiry || '', qty:-x.qty, note:purpose });
-      });
-      S.consLog.unshift({ at:new Date(), name:item.name, qty, purpose });
-      drawLog(); $('#cItem').innerHTML = ''; toast(`تم صرف ${qty} من «${item.name}»`); $('#cScan').focus();
-    });
+  const bad = l => !Number.isInteger(l.qty) || l.qty <= 0 ? 'اكتب الكمية' : l.qty > avail(l.itemId) ? `المتاح ${avail(l.itemId)} فقط` : '';
+  const sum = () => {
+    $('#cSum').textContent = S.consCart.length ? `عدد الأصناف: ${S.consCart.length} — إجمالي الوحدات: ${S.consCart.reduce((s,l) => s + num(l.qty), 0)}` : '';
+    S.consCart.forEach((l,i) => { const e = $(`[data-cerr="${i}"]`); if (e) e.textContent = l.qty == null ? '' : bad(l); });
   };
-  bindScan('cScan', async raw => { const r = await resolveScan(raw); if (r) await showItem(r.item); },
-    async () => { const it = await pickItemModal(); if (it) await showItem(it); });
+  const drawCart = () => {
+    saveDraft();
+    $('#cCart').innerHTML = S.consCart.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>الصنف</th><th class="num">المتاح</th><th>أقرب انتهاء</th><th class="num">الكمية</th><th></th></tr></thead><tbody>
+      ${S.consCart.map((l,i) => `<tr><td><b>${esc(S.itemsById[l.itemId]?.name || l.name)}</b> <small class="muted">${esc(S.itemsById[l.itemId]?.unit || '')}</small></td><td class="num">${avail(l.itemId)}</td><td>${fmtExp(nearest(l.itemId))} ${expBadge(nearest(l.itemId))}</td>
+        <td class="num"><input type="number" min="1" inputmode="numeric" class="inp" style="width:95px;text-align:center;font-weight:700" data-cq="${i}" value="${l.qty ?? ''}"><br><small style="color:var(--bad)" data-cerr="${i}"></small></td>
+        <td><button class="btn sm danger" data-cd="${i}">حذف</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">القائمة فارغة. امسح الأصناف أو اخترها من القائمة.</p>';
+    sum();
+  };
+  const addItems = ids => {
+    for (const id of ids) if (!S.consCart.some(l => l.itemId === id)) S.consCart.push({ itemId:id, name:S.itemsById[id]?.name || '', qty:null });
+    drawCart();
+  };
+  const focusQty = i => { const e = $(`[data-cq="${i}"]`); if (e){ e.focus(); e.select(); e.scrollIntoView({ block:'center' }); } };
+  drawCart(); drawLog();
+  $('#cCart').oninput = e => { const q = e.target.closest('[data-cq]'); if (!q) return; S.consCart[+q.dataset.cq].qty = q.value === '' ? null : Number(q.value); saveDraft(); sum(); };
+  $('#cCart').onkeydown = e => { const q = e.target.closest('[data-cq]'); if (q && e.key === 'Enter'){ e.preventDefault(); const n = +q.dataset.cq + 1; n < S.consCart.length ? focusQty(n) : $('#cPur').focus(); } };
+  $('#cCart').onclick = e => { const d = e.target.closest('[data-cd]'); if (d){ S.consCart.splice(+d.dataset.cd, 1); drawCart(); } };
+  $('#cPur').oninput = () => { S.consPur = $('#cPur').value; saveDraft(); };
+  $('#cClear').onclick = async () => { if (S.consCart.length && await ask('تفريغ قائمة الصرف؟')){ S.consCart = []; drawCart(); } };
+  /* اختيار عدة أصناف: يعرض المتوفر فقط */
+  $('#cMulti').onclick = () => {
+    const list = S.items.filter(i => avail(i.id) > 0), sel = new Set(S.consCart.map(l => l.itemId));
+    if (!list.length) return toast('لا توجد أصناف متوفرة في المخزن', 'err');
+    openModal(`<h3>☑️ اختر الأصناف</h3><input id="cmQ" class="inp" placeholder="بحث باسم الصنف...">
+      <label class="row" style="margin:10px 0;cursor:pointer"><input type="checkbox" id="cmAll"> تحديد كل الظاهر</label>
+      <div class="pick-list" id="cmList" style="max-height:50vh"></div>
+      <div class="row-end"><button class="btn ghost" id="cmCancel">إلغاء</button><button class="btn" id="cmOk"></button></div>`);
+    const shown = () => { const q = $('#cmQ').value.trim().toLowerCase(); return list.filter(i => !q || (i.name || '').toLowerCase().includes(q)); };
+    const count = () => { const v = shown(); $('#cmAll').checked = v.length > 0 && v.every(i => sel.has(i.id)); $('#cmOk').textContent = `اعتماد الاختيار (${list.filter(i => sel.has(i.id)).length})`; };
+    const draw = () => {
+      $('#cmList').innerHTML = shown().map(i => `<label class="pick row" style="flex-wrap:nowrap"><input type="checkbox" data-cm="${i.id}" ${sel.has(i.id) ? 'checked' : ''}><span style="flex:1">${esc(i.name)} <small class="muted">${esc(i.unit || '')}</small></span><small class="muted">المتاح ${avail(i.id)}</small></label>`).join('') || '<p class="muted">لا توجد نتائج</p>';
+      count();
+    };
+    draw(); $('#cmQ').oninput = draw;
+    $('#cmList').onchange = e => { const c = e.target.closest('[data-cm]'); if (c){ c.checked ? sel.add(c.dataset.cm) : sel.delete(c.dataset.cm); count(); } };
+    $('#cmAll').onchange = e => { shown().forEach(i => e.target.checked ? sel.add(i.id) : sel.delete(i.id)); draw(); };
+    $('#cmCancel').onclick = closeModal;
+    $('#cmOk').onclick = () => {
+      const inList = new Set(list.map(i => i.id));
+      S.consCart = S.consCart.filter(l => sel.has(l.itemId) || !inList.has(l.itemId));
+      closeModal(); addItems(list.filter(i => sel.has(i.id)).map(i => i.id));
+      const n = S.consCart.findIndex(l => l.qty == null); if (n >= 0) focusQty(n);
+    };
+  };
+  $('#cSave').onclick = e => busy(e.target, async () => {
+    if (!S.consCart.length) return toast('قائمة الصرف فارغة', 'err');
+    const purpose = $('#cPur').value.trim();
+    const dupId = S.consTry?.length ? S.consId : '';
+    if (!dupId){   // بعد محاولة انقطعت: يُفحص أولاً هل حُفظت، لأن الرصيد قد يكون خُصم
+      const i = S.consCart.findIndex(bad);
+      if (i >= 0){ const l = S.consCart[i]; focusQty(i); return toast(`«${l.name}»: ${bad(l)}`, 'err'); }
+    }
+    if (!purpose){ $('#cPur').focus(); return toast('اكتب الجهة أو الغرض', 'err'); }
+    const cart = S.consCart.map(l => ({ ...l })), total = cart.reduce((s,l) => s + num(l.qty), 0);
+    if (!await ask(`تأكيد صرف ${cart.length} صنف بإجمالي ${total} وحدة؟\nالجهة / الغرض: ${purpose}`)) return;
+    lots = await getLots(st.id);
+    const plan = [], short = [];
+    for (const l of cart){
+      const a = allocate(lotsOf(l.itemId), num(l.qty)), it = S.itemsById[l.itemId];
+      if (a.short > 0 || bad(l)) short.push(l.name);
+      for (const x of a.lines) plan.push({ ...x, itemId:l.itemId, name:it?.name || l.name, unit:it?.unit || x.lot.unit || '' });
+    }
+    const tried = S.consTry || [], cid = S.consId;
+    S.consTry = [...new Set([...tried, ...plan.map(x => x.lot.id)])]; saveDraft();
+    const dup = await runTransaction(db, async tx => {
+      for (const id of tried){ const s = await tx.get(doc(db, 'lots', id)); if (s.exists() && s.data().lastCons === cid) return true; }
+      if (short.length) throw new Error('الكمية غير كافية: ' + short.join('، '));
+      const map = new Map();
+      for (const x of plan) lotChange(map, { storeId:st.id, itemId:x.itemId, itemName:x.name, unit:x.unit, batch:x.lot.batch, expiry:x.lot.expiry, delta:-x.qty });
+      const cur = await readLots(tx, map);
+      writeLots(tx, map, cur);
+      for (const id of map.keys()) tx.set(doc(db, 'lots', id), { lastCons:cid }, { merge:true });
+      for (const x of plan) addMove(tx, { type:'consume', storeId:st.id, storeName:st.name, itemId:x.itemId, itemName:x.name, batch:x.lot.batch || '', expiry:x.lot.expiry || '', qty:-x.qty, note:purpose });
+    }).catch(err => { if ($('#cCart')) drawCart(); throw err; });
+    if (dup){ S.consTry = []; await alreadyDone('consCart', 'consId'); }
+    else {
+      S.consCart = []; S.consPur = ''; S.consTry = []; saveDraft();
+      S.consLog.unshift(...cart.map(l => ({ at:new Date(), name:S.itemsById[l.itemId]?.name || l.name, qty:l.qty, purpose })));
+      toast(`تم صرف ${cart.length} صنف بإجمالي ${total} وحدة`);
+    }
+    lots = await getLots(st.id);
+    if ($('#cCart')){ $('#cPur').value = S.consPur; drawCart(); drawLog(); }
+  });
+  bindScan('cScan', async raw => {
+    const r = await resolveScan(raw); if (!r) return;
+    if (!avail(r.item.id)) return toast(`لا يوجد رصيد صالح من «${r.item.name}»`, 'err');
+    addItems([r.item.id]); focusQty(S.consCart.findIndex(l => l.itemId === r.item.id));
+  });
 }
 
 /* ---------- 5) أذونات الصرف ---------- */
