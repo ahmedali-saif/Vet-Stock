@@ -531,17 +531,31 @@ $('#camClose').onclick = closeCamera;
   
 /* ---------- منع الخروج من الصفحة (زر الرجوع في الهاتف + الإغلاق/التحديث) ---------- */
 const isActive = () => S.profile?.role && S.profile.role !== 'pending';
-let guarded = false;
-const armGuard = () => { if (!guarded && isActive()){ history.pushState({ guard:true }, ''); guarded = true; } };
+let guarded = false, asking = false;
+const armGuard = e => { if (e.isTrusted && !guarded && !asking && !S.allowLeave && isActive()){ history.pushState({ guard:true }, ''); guarded = true; } };
 ['pointerup', 'touchend', 'click', 'keydown'].forEach(ev => document.addEventListener(ev, armGuard, true));
+/* بعد كل رجوع يُعاد التفعيل عند أول لمسة، لأن المتصفح يتجاهله إذا تم دون لمس الشاشة */
 window.addEventListener('popstate', async () => {
   if (!guarded) return;
   guarded = false;
-  if (!$('#camModal').hidden){ await closeCamera(); armGuard(); return; }
-  if (!$('#modal').hidden){ closeModal(); armGuard(); return; }
-  if (await ask('هل تريد الخروج من نظام المخازن؟\nأي بيانات غير محفوظة ستضيع.')){ S.allowLeave = true; history.back(); }
-  else armGuard();
+  if (!$('#askModal').hidden){ if ($('#askNo').textContent === 'إلغاء') $('#askNo').click(); return; }
+  if (!$('#camModal').hidden) return closeCamera();
+  if (!$('#modal').hidden) return closeModal();
+  asking = true;
+  const yes = await ask('هل تريد الخروج من نظام المخازن؟\nأي بيانات غير محفوظة ستضيع.', 'خروج', 'إلغاء');
+  asking = false;
+  if (!yes) return armGuard({ isTrusted:true });
+  S.allowLeave = true; pushDraft(); history.back();
+  setTimeout(() => { window.close(); showBye(); }, 600);   // لا توجد صفحة سابقة يرجع إليها
 });
+function showBye(){
+  if ($('#bye') || document.hidden) return;
+  document.body.insertAdjacentHTML('beforeend', `<div id="bye" class="login" style="position:fixed;inset:0;z-index:90"><div class="login-box" style="text-align:center">
+    <div class="logo">👋</div><h1>تم الخروج من النظام</h1><p class="muted">اضغط زر الرجوع مرة أخرى أو أغلق الصفحة.</p><button class="btn wide" id="byeBack">العودة إلى النظام</button></div></div>`);
+  $('#byeBack').onclick = () => { stay(); armGuard({ isTrusted:true }); };
+}
+function stay(){ S.allowLeave = false; $('#bye')?.remove(); }
+window.addEventListener('pageshow', e => { if (e.persisted){ guarded = false; stay(); } });
 window.addEventListener('beforeunload', e => {
   if (S.allowLeave || !isActive()) return;
   e.preventDefault(); e.returnValue = '';
