@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>نظام المخازن البيطرية</title>
-  <link rel="manifest" href="manifest.json">
+<link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#0f766e">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -458,7 +458,7 @@ function closeModal(){ $('#modal').hidden = true; $('#modalBody').innerHTML = ''
   });
 }
 function downloadCSV(name, rows){
-  const csv = '﻿' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const csv = '' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
   a.download = name; a.click();
@@ -2008,7 +2008,7 @@ async function pageItems(){
   $('#impBtn').onclick = e => busy(e.target, async () => {
     const file = $('#impFile').files[0];
     if (!file) return toast('اختر ملف CSV أولاً', 'err');
-    const text = (await file.text()).replace(/^﻿/, '');
+    const text = (await file.text()).replace(/^/, '');
     const rows = []; let row = [], cell = '', inQ = false;
     for (let i = 0; i < text.length; i++){
       const ch = text[i];
@@ -2250,7 +2250,7 @@ $('#syncSt').onclick = () => {
   if (SY.off){ listenDraft(); pushDraft(); pullDraft(); }
 };
 $('#btnSig').onclick = () => signatureModal(false);
-  /* زر التثبيت: نافذة مباشرة في Chrome وEdge، وإرشاد في iPhone وiPad */
+/* زر التثبيت: نافذة مباشرة في Chrome وEdge، وإرشاد في iPhone وiPad */
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 if (isIOS && !navigator.standalone) $('#btnInst').hidden = false;
 $('#btnInst').onclick = async () => {
