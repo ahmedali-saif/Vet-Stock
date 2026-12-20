@@ -2260,8 +2260,11 @@ $('#lgBtn').onclick = async () => {
       const name = $('#lgName').value.trim();
       if (!name){ btn.disabled = false; return toast('اكتب الاسم الكامل', 'err'); }
       S.pendingName = name;
-      await createUserWithEmailAndPassword(auth, email, pass);
-    } else await signInWithEmailAndPassword(auth, email, pass);
+      await createUserWithEmailAndPassword(auth, email, pass).catch(e => {
+        if (e.code !== 'auth/email-already-in-use') throw e;
+        return signInWithEmailAndPassword(auth, email, pass);   // البريد موجود في Authentication: يُكمل التسجيل بكلمة مروره نفسها
+      });
+    } else { S.pendingName = ''; await signInWithEmailAndPassword(auth, email, pass); }
   } catch(e){ toast(authErr(e), 'err'); }
   btn.disabled = false;
 };
@@ -2286,12 +2289,14 @@ $('#btnOut').onclick = async () => { await Promise.race([pushDraft(), new Promis
 
 onAuthStateChanged(auth, async u => {
   S.user = u;
-  if (!u){ $('#loginView').hidden = false; $('#appView').hidden = true; return; }
+  if (!u){ $('#loginView').hidden = false; $('#appView').hidden = true; $('.tab[data-tab="in"]').click(); return; }
   try {
     const ref = doc(db, 'users', u.uid);
     let snap = await getDoc(ref);
     if (!snap.exists()){
-      await setDoc(ref, { name:S.pendingName || u.email, email:u.email, role:'pending', createdAt:serverTimestamp() });
+      if (!S.pendingName){ await signOut(auth); return toast('هذا الحساب غير مسجل في النظام. استخدم «حساب جديد» لإنشائه', 'err'); }
+      await setDoc(ref, { name:S.pendingName, email:u.email, role:'pending', createdAt:serverTimestamp() });
+      S.pendingName = '';
       snap = await getDoc(ref);
     }
     S.profile = snap.data(); loadDraft();
