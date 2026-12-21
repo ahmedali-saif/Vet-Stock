@@ -2062,7 +2062,7 @@ async function pageItems(){
     }
     if (!add.length && !upd.length) return toast('لا توجد أصناف جديدة ولا وحدات لتحديثها', 'err');
     const chg = upd.filter(x => x.ex.unit).length;
-    if (!await ask(`إضافة ${add.length} صنف جديد، وتحديث وحدة ${upd.length} صنف موجود؟${chg ? `\n⚠️ منها ${chg} صنف له وحدة أخرى وستُستبدل.` : ''}`)) return;
+    if (!await ask(`إضافة ${add.length} صنف جديد، وتحديث وحدة ${upd.length} صنف موجود؟${add.length && add.length <= 10 ? `\nالجديدة: ${add.map(a => a.name).join('، ')}` : ''}${chg ? `\n⚠️ منها ${chg} صنف له وحدة أخرى وستُستبدل.` : ''}`)) return;
     for (let i = 0; i < upd.length; i += 400){
       const b = writeBatch(db);
       upd.slice(i, i + 400).forEach(x => b.update(doc(db, 'items', x.ex.id), { unit:x.unit }));
