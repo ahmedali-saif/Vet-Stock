@@ -457,11 +457,22 @@ function closeModal(){ $('#modal').hidden = true; $('#modalBody').innerHTML = ''
     document.addEventListener('keydown', key, true);
   });
 }
-function downloadCSV(name, rows){
-  const csv = '' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
-  a.download = name; a.click();
+async function downloadExcel(name, rows, sheetName = 'البيانات'){
+  await loadXLSX();
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  // ضبط عرض الأعمدة واتجاه الورقة من اليمين إلى اليسار
+  const colCount = Math.max(0, ...rows.map(r => r.length));
+  ws['!cols'] = Array.from({length:colCount}, (_, c) => {
+    const maxLen = Math.max(10, ...rows.map(r => String(r[c] ?? '').length));
+    return { wch: Math.min(35, maxLen + 3) };
+  });
+  ws['!views'] = [{ RTL:true, state:'frozen', ySplit:1 }];
+  if (rows.length > 1 && colCount) ws['!autofilter'] = { ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:rows.length-1,c:colCount-1}}) };
+  const wb = XLSX.utils.book_new();
+  wb.Workbook = { Views:[{ RTL:true }] };
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0,31));
+  const fileName = name.toLowerCase().endsWith('.xlsx') ? name : name.replace(/\.csv$/i, '') + '.xlsx';
+  XLSX.writeFile(wb, fileName, { bookType:'xlsx', compression:true });
 }
 
 /* ---------- قراءة الباركود (عادي + GS1 DataMatrix) ---------- */
@@ -1146,7 +1157,7 @@ async function pageRecvLog(){
       <label>من تاريخ<input id="rlFrom" type="date" required class="inp df" placeholder="يوم / شهر / سنة"></label>
       <label>إلى تاريخ<div class="row" style="flex-wrap:nowrap;margin-top:4px"><input id="rlTo" type="date" required class="inp df" placeholder="يوم / شهر / سنة" style="margin-top:0;flex:1;min-width:0"><button class="btn sm ghost date-clr" id="rlClr" title="مسح التاريخين">✕</button></div></label>
       <label>بحث<input id="rlQ" class="inp" placeholder="الصنف / التشغيلة / المورد / المستلم..."></label>
-      <label>&nbsp;<button class="btn ghost" id="rlCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
+      <label>&nbsp;<button class="btn ghost" id="rlCsv" style="width:100%;margin-top:4px">⬇ تنزيل Excel</button></label>
     </div><div id="rlBody"></div></div>`;
   /* سطور أُلغيت بالطريقة القديمة (قيد سالب مقابل): لا تُعدَّل */
   const off = new Set(), same = (a, b) => a.itemId === b.itemId && (a.batch || '') === (b.batch || '') && a.expiry === b.expiry && num(a.qty) === -num(b.qty);
@@ -1180,7 +1191,7 @@ async function pageRecvLog(){
     if (!view.length) return toast('لا توجد بيانات للتصدير', 'err');
     const rows = [['التاريخ','الصنف','الوحدة','الكمية','التشغيلة','الانتهاء','المورد/المستند','ملاحظات','بواسطة']];
     view.forEach(m => rows.push([fmtTs(m.at), nameOf(m), unitOf(m), num(m.qty), m.batch, fmtExp(m.expiry), m.refNo, moveNotes(m), m.byName]));
-    downloadCSV(`سجل-الاستلام-${new Date().toISOString().slice(0,10)}.csv`, rows);
+    downloadExcel(`سجل-الاستلام-${new Date().toISOString().slice(0,10)}.xlsx`, rows, 'سجل الاستلام');
   };
 }
 /* ---------- 2) صرف لمخزن فرعي (المخزن المركزي) ---------- */
@@ -1798,7 +1809,7 @@ async function pageOutLog(){
       <label>إلى تاريخ<div class="row" style="flex-wrap:nowrap;margin-top:4px"><input id="xlTo" type="date" required class="inp df" placeholder="يوم / شهر / سنة" style="margin-top:0;flex:1;min-width:0"><button class="btn sm ghost date-clr" id="xlClr" title="مسح التاريخين">✕</button></div></label>
       <label>بحث<input id="xlQ" class="inp" placeholder="الصنف / التشغيلة / الجهة / رقم الإذن..."></label>
       <label>طريقة العرض<select id="xlMode"><option value="det">تفصيلي</option><option value="sum">مجمّع حسب الصنف</option></select></label>
-      <label>&nbsp;<button class="btn ghost" id="xlCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
+      <label>&nbsp;<button class="btn ghost" id="xlCsv" style="width:100%;margin-top:4px">⬇ تنزيل Excel</button></label>
     </div><div id="xlBody"><div class="loading">جارٍ التحميل...</div></div></div>`;
   let all = [], view = [], sumRows = [];
   let trByNo = {};
@@ -1854,11 +1865,11 @@ async function pageOutLog(){
     if ($('#xlMode').value === 'sum'){
       const rows = [['الصنف','الوحدة','إجمالي المصروف','عدد العمليات']];
       sumRows.forEach(r => rows.push([r.name, r.unit, r.qty, r.n]));
-      downloadCSV(`سجل-الصرف-مجمع-${date}.csv`, rows);
+      downloadExcel(`سجل-الصرف-مجمع-${date}.xlsx`, rows, 'الصرف المجمع');
     } else {
       const rows = [['التاريخ','من مخزن','النوع','الصنف','الكمية','التشغيلة','الانتهاء','الجهة / المرجع','الغرض / الملاحظات','بواسطة']];
       view.forEach(m => rows.push([fmtTs(m.at), m.storeName || storeName(m.storeId), TYPES[m.type], m.itemName, Math.abs(num(m.qty)), m.batch, fmtExp(m.expiry), dest(m), noteOf(m), m.byName]));
-      downloadCSV(`سجل-الصرف-${date}.csv`, rows);
+      downloadExcel(`سجل-الصرف-${date}.xlsx`, rows, 'سجل الصرف');
     }
   };
   await load();
@@ -1875,7 +1886,7 @@ async function pageStock(){
       <label>المخزن<select id="sStore">${isSub ? '' : `<option value="ALL" ${def === 'ALL' ? 'selected' : ''}>جميع المخازن (مقارنة)</option>`}${opts}</select></label>
       <label>بحث<input id="sQ" class="inp" placeholder="اسم الصنف..."></label>
       <label>عرض<select id="sF"><option value="all">كل الأصناف</option><option value="avail" ${isSub ? 'selected' : ''}>المتوفر فقط</option><option value="low">تحت حد الطلب / نفد</option><option value="near">قريب الانتهاء (${NEAR_EXPIRY_DAYS} يوم)</option><option value="exp">يحتوي على منتهي</option></select></label>
-      <label>&nbsp;<button class="btn ghost" id="sCsv" style="width:100%;margin-top:4px">⬇ تصدير CSV</button></label>
+      <label>&nbsp;<button class="btn ghost" id="sCsv" style="width:100%;margin-top:4px">⬇ تنزيل Excel</button></label>
     </div><div id="sBody"><div class="loading">جارٍ التحميل...</div></div></div>`;
   let data = null;
   const summarize = lots => {
@@ -1951,11 +1962,11 @@ async function pageStock(){
     if (data.mode === 'one'){
       const rows = [['الصنف','الوحدة','الرصيد الصالح','منتهي','أقرب انتهاء','حد الطلب']];
       data.view.forEach(r => rows.push([r.name, r.unit, r.usable, r.expired, r.nearest ? fmtExp(r.nearest) : '', r.min]));
-      downloadCSV(`أرصدة-${storeName(data.sid)}-${date}.csv`, rows);
+      downloadExcel(`أرصدة-${storeName(data.sid)}-${date}.xlsx`, rows, 'الأرصدة');
     } else {
       const rows = [['الصنف', ...S.stores.map(s => s.name), 'الإجمالي']];
       data.view.forEach(r => rows.push([r.name, ...S.stores.map(s => r.per[s.id] || 0), r.total]));
-      downloadCSV(`أرصدة-جميع-المخازن-${date}.csv`, rows);
+      downloadExcel(`أرصدة-جميع-المخازن-${date}.xlsx`, rows, 'أرصدة المخازن');
     }
   };
   await load();
