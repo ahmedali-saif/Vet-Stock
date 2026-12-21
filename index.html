@@ -2051,22 +2051,29 @@ async function pageItems(){
     }
     if (cell || row.length){ row.push(cell); rows.push(row); }
     const have = new Set(S.items.map(i => (i.name || '').trim().toLowerCase()));
-    const add = [];
+    const add = [], upd = [], byNm = Object.fromEntries(S.items.map(i => [(i.name || '').replace(/\s+/g, ' ').trim().toLowerCase(), i]));
     for (const r of rows.slice(1)){
       const name = (r[0] || '').replace(/\s+/g, ' ').trim();
-      if (!name || have.has(name.toLowerCase())) continue;
+      const ex = byNm[name.toLowerCase()], unit = (r[2] || '').trim();
+      if (ex && unit && unit !== (ex.unit || '') && isAdmin()) upd.push({ ex, unit });
       have.add(name.toLowerCase());
       add.push({ name, category:(r[1] || '').trim(), unit:(r[2] || '').trim(), minQty:0 });
     }
-    if (!add.length) return toast('لا توجد أصناف جديدة للاستيراد', 'err');
-    if (!await ask(`استيراد ${add.length} صنف جديد؟`)) return;
+    if (!add.length && !upd.length) return toast('لا توجد أصناف جديدة ولا وحدات لتحديثها', 'err');
+    const chg = upd.filter(x => x.ex.unit).length;
+    if (!await ask(`إضافة ${add.length} صنف جديد، وتحديث وحدة ${upd.length} صنف موجود؟${chg ? `\n⚠️ منها ${chg} صنف له وحدة أخرى وستُستبدل.` : ''}`)) return;
+    for (let i = 0; i < upd.length; i += 400){
+      const b = writeBatch(db);
+      upd.slice(i, i + 400).forEach(x => b.update(doc(db, 'items', x.ex.id), { unit:x.unit }));
+      await b.commit();
+    }
     for (let i = 0; i < add.length; i += 400){
       const b = writeBatch(db);
       add.slice(i, i + 400).forEach(d => b.set(doc(collection(db, 'items')), { ...d, createdAt:serverTimestamp() }));
       await b.commit();
     }
     await loadItems(); await assignCodes(S.items); draw();
-    $('#impMsg').innerHTML = `<div class="success">✅ تم استيراد ${add.length} صنف. اربط الباركود لكل صنف من زر «＋ باركود»، أو تلقائياً عند أول مسح.</div>`;
+        $('#impMsg').innerHTML = `<div class="success">✅ أُضيف ${add.length} صنف جديد، وحُدّثت وحدة ${upd.length} صنف. اربط الباركود لكل صنف من زر «＋ باركود»، أو تلقائياً عند أول مسح.</div>`;
   });
   $('#nAdd').onclick = e => busy(e.target, async () => {
     const name = $('#nName').value.trim();
