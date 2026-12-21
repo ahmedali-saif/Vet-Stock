@@ -2056,6 +2056,7 @@ async function pageItems(){
       const name = (r[0] || '').replace(/\s+/g, ' ').trim();
       const ex = byNm[name.toLowerCase()], unit = (r[2] || '').trim();
       if (ex && unit && unit !== (ex.unit || '') && isAdmin()) upd.push({ ex, unit });
+      if (!name || have.has(name.toLowerCase())) continue;
       have.add(name.toLowerCase());
       add.push({ name, category:(r[1] || '').trim(), unit:(r[2] || '').trim(), minQty:0 });
     }
