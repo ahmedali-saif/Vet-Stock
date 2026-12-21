@@ -27,3 +27,18 @@ self.addEventListener('fetch', e => {
     })());
   }
 });
+/* ---------- الإشعارات: تصل حتى والبرنامج مغلق ---------- */
+self.addEventListener('push', e => {
+  let d = {}; try { d = e.data.json().data || {}; } catch(err){}
+  e.waitUntil(self.registration.showNotification(d.title || 'نظام المخازن البيطرية', {
+    body:d.body || 'لديك إشعار جديد', icon:'icon-192.png', dir:'rtl', lang:'ar', tag:d.tag || 'stores', renotify:true, requireInteraction:true
+  }));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil((async () => {
+    const w = (await self.clients.matchAll({ type:'window', includeUncontrolled:true })).find(c => c.url.startsWith(self.registration.scope));
+    if (!w) return self.clients.openWindow(self.registration.scope);
+    w.postMessage({ open:'incoming' }); return w.focus();
+  })());
+});
