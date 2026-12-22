@@ -652,17 +652,17 @@ function addMove(tx, data){
 }
 
 /* ---------- التعرف على الصنف من الباركود ---------- */
-function itemSearchList(listEl, q){
+function itemSearchList(listEl, q, only){
   q = q.trim().toLowerCase();
-  const list = S.items.filter(i => !q || (i.name || '').toLowerCase().includes(q)).slice(0, 80);
-  listEl.innerHTML = list.map(i => `<button class="pick" data-id="${i.id}">${esc(i.name)} <small class="muted">${esc(i.unit || '')}</small></button>`).join('')
+  const list = S.items.filter(i => (!only || only[i.id] > 0) && (!q || (i.name || '').toLowerCase().includes(q))).slice(0, 80);
+  listEl.innerHTML = list.map(i => `<button class="pick" data-id="${i.id}">${esc(i.name)} <small class="muted">${esc(i.unit || '')}${only ? ' — المتاح ' + only[i.id] : ''}</small></button>`).join('')
     || '<p class="muted">لا توجد نتائج</p>';
 }
-function pickItemModal(title='اختر الصنف'){
+function pickItemModal(title='اختر الصنف', only){
   return new Promise(resolve => {
     openModal(`<h3>${title}</h3><input id="pkQ" class="inp" placeholder="اكتب جزءاً من اسم الصنف...">
       <div id="pkList" class="pick-list"></div><div class="row-end"><button class="btn ghost" id="pkCancel">إلغاء</button></div>`);
-    const draw = () => itemSearchList($('#pkList'), $('#pkQ').value);
+    const draw = () => itemSearchList($('#pkList'), $('#pkQ').value, only);
     draw(); $('#pkQ').addEventListener('input', draw); $('#pkQ').focus();
     $('#pkList').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (!b) return; closeModal(); resolve(S.itemsById[b.dataset.id]); });
     $('#pkCancel').onclick = () => { closeModal(); resolve(null); };
@@ -1288,7 +1288,12 @@ async function pageDispatch(){
     };
   };
   bindScan('dScan', async raw => { const r = await resolveScan(raw); if (r) await showItem(r.item); },
-    async () => { const it = await pickItemModal(); if (it) await showItem(it); });
+    async () => {   // البحث بالاسم: الأصناف المتوفرة فقط (غير المنتهية وبعد خصم ما في القائمة)
+      const lots = await getLots(st.id), used = usedMap(), av = {};
+      for (const l of lots) if ((daysTo(l.expiry) ?? 1) >= 0) av[l.itemId] = (av[l.itemId] || 0) + num(l.qty) - (used[l.id] || 0);
+      if (!Object.values(av).some(v => v > 0)) return toast('لا توجد أصناف متوفرة في المخزن', 'err');
+      const it = await pickItemModal('اختر الصنف (المتوفر فقط)', av); if (it) await showItem(it);
+    });
 
   $('#dCommit').onclick = e => busy(e.target, async () => {
     const to = $('#dTo').value;
