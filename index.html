@@ -164,6 +164,10 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
 .pr-tbl th{background:#eee}
 .pr-sign{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:34px}
 .pr-sign div{border-top:1px dotted #000;padding-top:6px;text-align:center;min-height:80px}
+.pr-page{width:100%;border-collapse:collapse}
+.pr-page>*>tr>td{padding:0;border:0}
+.pr-page>tfoot .pr-sign{margin-top:12px;break-inside:avoid}
+.pr-tbl tr{break-inside:avoid}
 @media (max-width:600px){main{padding:8px}.card{padding:12px}.tbl th,.tbl td{padding:6px;font-size:.88rem}}
 </style>
 </head>
@@ -1784,21 +1788,25 @@ function signatureModal(firstTime){
 function printTransfer(t){
   const rows = (t.lines || []).map((l,i) => {
     const d = l.receivedQty != null && l.receivedQty !== l.qty ? `نقص ${l.qty - l.receivedQty}` : '';
-    return `<tr><td>${i+1}</td><td style="text-align:right">${esc(l.itemName)}</td><td>${esc(l.unit || '')}</td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td><td><b>${l.qty}</b></td><td>${l.receivedQty ?? ''}</td><td>${d}</td></tr>`;
+    return `<tr><td>${i+1}</td><td style="text-align:right">${esc(l.itemName)}</td><td>${esc(l.unit || '')}</td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td><td><b>${l.qty}</b></td><td>${d}</td></tr>`;
   }).join('');
   const st = STATUS[t.status] || [t.status];
-  $('#printArea').innerHTML = `<div class="pr">
+  /* الترويسة (thead) والتوقيعات (tfoot) تتكرر في كل صفحة مطبوعة */
+  $('#printArea').innerHTML = `<table class="pr pr-page"><thead><tr><td>
     <div class="pr-head"><div>${ORG.map(x => `<div>${esc(x)}</div>`).join('')}</div>
       <img class="pr-logo" src="${LOGO}" alt="شعار الوزارة">
       <div style="text-align:left"><h2>إذن صرف أدوية بيطرية</h2><div>رقم الإذن: <b>${esc(t.no)}</b></div><div>التاريخ: ${fmtTs(t.createdAt)}</div></div></div>
     <table class="pr-info"><tr><td><b>من:</b> ${esc(t.fromStoreName)}</td><td><b>إلى:</b> ${esc(permitTo(t))}</td><td><b>الحالة:</b> ${st[0]}</td></tr></table>
-    <table class="pr-tbl"><thead><tr><th>م</th><th>الصنف</th><th>الوحدة</th><th>رقم التشغيلة</th><th>تاريخ الانتهاء</th><th>الكمية المصروفة</th><th>الكمية المستلمة</th><th>ملاحظات</th></tr></thead><tbody>${rows}</tbody></table>
-    ${t.external?.purpose ? `<p><b>الغرض من الصرف:</b> ${esc(t.external.purpose)}</p>` : ''}
-    ${t.note ? `<p><b>ملاحظات الصرف:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
-    <div class="pr-sign">${Object.entries(sigSlots(t)).map(([k,label]) => { const s = (t.signatures || {})[k];
+    </td></tr></thead>
+    <tfoot><tr><td><div class="pr-sign">${Object.entries(sigSlots(t)).map(([k,label]) => { const s = (t.signatures || {})[k];
       const fallback = k === 'sender' ? t.createdByName : k === 'receiver' ? (t.external?.person || t.receivedByName) : '';
       return `<div>${label}<br>${s ? `${sigImg(s.img, 'pr-sig')}<br><b>${esc(s.name)}</b><br><small>وُقّع إلكترونياً: ${fmtTs(s.at)}</small>` : `<br>${esc(fallback || '')}<br><br>التوقيع:`}</div>`; }).join('')}
-    </div></div>`;
+    </div></td></tr></tfoot>
+    <tbody><tr><td>
+    <table class="pr-tbl"><thead><tr><th>م</th><th>الصنف</th><th>الوحدة</th><th>رقم التشغيلة</th><th>تاريخ الانتهاء</th><th>الكمية المصروفة</th><th>ملاحظات</th></tr></thead><tbody>${rows}</tbody></table>
+    ${t.external?.purpose ? `<p><b>الغرض من الصرف:</b> ${esc(t.external.purpose)}</p>` : ''}
+    ${t.note ? `<p><b>ملاحظات الصرف:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
+    </td></tr></tbody></table>`;
   Promise.all($$('#printArea img').map(i => i.decode().catch(() => {}))).then(() => setTimeout(() => window.print(), 100));
 }
   /* ---------- 5-ب) سجل الصرف (دائم) ---------- */
