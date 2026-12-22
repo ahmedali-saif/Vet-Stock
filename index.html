@@ -2259,7 +2259,9 @@ async function pageAdmin(){
    ===================================================================== */
 let lgMode = 'in';
 $$('.tab').forEach(b => b.onclick = () => {
+  if (lgMode !== b.dataset.tab) $('#lgPass').value = '';
   lgMode = b.dataset.tab;
+  $('#lgPass').autocomplete = lgMode === 'up' ? 'new-password' : 'current-password';
   $$('.tab').forEach(x => x.classList.toggle('active', x === b));
   $('#lgNameWrap').hidden = lgMode !== 'up';
   $('#lgBtn').textContent = lgMode === 'up' ? 'إنشاء الحساب' : 'دخول';
@@ -2283,7 +2285,7 @@ $('#lgBtn').onclick = async () => {
       S.pendingName = name;
       await createUserWithEmailAndPassword(auth, email, pass).catch(e => {
         if (e.code !== 'auth/email-already-in-use') throw e;
-        return signInWithEmailAndPassword(auth, email, pass);   // البريد موجود في Authentication: يُكمل التسجيل بكلمة مروره نفسها
+        return signInWithEmailAndPassword(auth, email, pass).catch(() => { throw e; });   // البريد موجود في Authentication: يُكمل التسجيل بكلمة مروره نفسها
       });
     } else { S.pendingName = ''; await signInWithEmailAndPassword(auth, email, pass); }
   } catch(e){ toast(authErr(e), 'err'); }
@@ -2356,6 +2358,10 @@ onAuthStateChanged(auth, async u => {
       await setDoc(ref, { name:S.pendingName, email:u.email, role:'pending', createdAt:serverTimestamp() });
       S.pendingName = '';
       snap = await getDoc(ref);
+    }
+    else if (S.pendingName){   // «حساب جديد» ببريد له حساب في النظام: لا يدخل تلقائياً
+      S.pendingName = ''; await signOut(auth);
+      return toast('هذا البريد له حساب مسجل. اكتب كلمة المرور واضغط «دخول»', 'err');
     }
     S.profile = snap.data(); loadDraft();
     $('#loginView').hidden = true; $('#appView').hidden = false;
