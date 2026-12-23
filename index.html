@@ -270,7 +270,7 @@ const sigSlots = t => {   // المُسلِّم والمُستلِم حسب نو
 };
 
 /* ---------- حفظ القوائم غير المعتمدة: على الجهاز + مزامنة بين أجهزة المستخدم نفسه ---------- */
-const DRAFT = ['cart','recvCart','dTo','ext','dNote','cartId','recvId','consCart','consPur','consId','consTry','consKind','consTo','consOther'];
+const DRAFT = ['cart','recvCart','dTo','ext','dNote','cartId','recvId','consCart','consPur','consId','consTry','consKind','consTo','consOther','consPerson'];
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 const DEV = newId();   // معرّف هذه النافذة
 let SY = {};           // last: آخر نسخة، base: رقم آخر نسخة سحابية معروفة، dirty: يوجد ما لم يُرفع
@@ -279,7 +279,7 @@ function fillDraft(d){
   S.cart = d.cart || []; S.recvCart = d.recvCart || []; S.dTo = d.dTo || ''; S.ext = d.ext || {};
   S.dNote = d.dNote || ''; S.cartId = d.cartId || ''; S.recvId = d.recvId || '';
   S.consCart = d.consCart || []; S.consPur = d.consPur || ''; S.consId = d.consId || ''; S.consTry = d.consTry || [];
-  S.consKind = d.consKind || 'consume'; S.consTo = d.consTo || ''; S.consOther = d.consOther || '';
+  S.consKind = d.consKind || 'consume'; S.consTo = d.consTo || ''; S.consOther = d.consOther || ''; S.consPerson = d.consPerson || '';
   SY.last = draftText();
 }
 function storeLocal(){
@@ -1483,7 +1483,7 @@ async function pageConsume(){
     if (k === 'consume'){
       if (S.consTo !== 'other') S.consTo = 'clinic';
       $('#cDest').innerHTML = `<label>الجهة *<select id="cParty"><option value="clinic">${esc(clinic)}</option><option value="other" ${S.consTo === 'other' ? 'selected' : ''}>جهة أخرى</option></select></label>
-        ${S.consTo === 'other' ? `<label>اسم الجهة *<input id="cOther" class="inp" list="cPartyList" autocomplete="off" placeholder="مثال: حملة التحصين الميدانية" value="${esc(S.consOther || '')}"></label>` : ''}`;
+   ${S.consTo === 'other' ? `<label>اسم الجهة *<input id="cOther" class="inp" list="cPartyList" autocomplete="off" placeholder="مثال: حملة التحصين الميدانية" value="${esc(S.consOther || '')}"></label><label>اسم الشخص المستلم *<input id="cPerson" class="inp" autocomplete="off" value="${esc(S.consPerson || '')}"></label>` : ''}`;
     } else if (k === 'transfer'){
       if (!others.some(s => s.id === S.consTo)) S.consTo = '';
       $('#cDest').innerHTML = `<label>المخزن المستلم *<select id="cTo"><option value="">— اختر المخزن —</option>${others.map(s => `<option value="${s.id}" ${S.consTo === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>`;
@@ -1492,7 +1492,7 @@ async function pageConsume(){
     $('#cPur').placeholder = k === 'consume' ? 'مثال: الحصة الشهرية' : k === 'ret' ? 'مثال: أصناف قريبة الانتهاء' : '';
     $('#cHint').textContent = k === 'consume' ? 'يُخصم من التشغيلة الأقرب انتهاءً أولاً، ولا يُصرف من المنتهي.'
       : 'يُخصم من مخزنك فوراً، ويصدر إذن صرف. تُضاف الكميات إلى المخزن المستلم بعد أن يؤكد استلامها من صفحة «الشحنات الواردة».';
-    $('#cSave').textContent = k === 'consume' ? '✔ تأكيد الصرف' : '✔ اعتماد الإرسال وإنشاء الإذن';
+    $('#cSave').textContent = k === 'consume' ? (S.consTo === 'other' ? '✔ اعتماد الصرف وإنشاء الإذن' : '✔ تأكيد الصرف') : '✔ اعتماد الإرسال وإنشاء الإذن';
   };
   drawDest();
   $('#cKind').onchange = () => { S.consKind = $('#cKind').value; S.consTo = ''; drawDest(); saveDraft(); };
@@ -1501,7 +1501,7 @@ async function pageConsume(){
     if (e.target.id === 'cTo') S.consTo = e.target.value;
     saveDraft();
   };
-  $('#cDest').oninput = e => { if (e.target.id === 'cOther'){ S.consOther = e.target.value; saveDraft(); } };
+  $('#cDest').oninput = e => { if (e.target.id === 'cOther') S.consOther = e.target.value; if (e.target.id === 'cPerson') S.consPerson = e.target.value; saveDraft(); };
   const drawLog = () => {
     $('#cLog').innerHTML = S.consLog.length ? `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>إلى / الغرض</th></tr></thead><tbody>
       ${S.consLog.map(r => `<tr><td>${fmtTs(r.at)}</td><td>${esc(r.name)}</td><td class="num">${r.qty}</td><td>${esc(r.purpose)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">لا يوجد</p>';
@@ -1564,9 +1564,11 @@ async function pageConsume(){
       if (i >= 0){ const l = S.consCart[i]; focusQty(i); return toast(`«${l.name}»: ${bad(l)}`, 'err'); }
     }
     let toId = '', toName = '';
+    const isExt = kind === 'consume' && S.consTo === 'other', person = isExt ? (S.consPerson || '').trim() : '';
     if (kind === 'consume'){
       toName = S.consTo === 'other' ? (S.consOther || '').trim() : clinic;
       if (!toName){ $('#cOther')?.focus(); return toast('اكتب اسم الجهة', 'err'); }
+      if (isExt){ toId = EXT; if (!person){ $('#cPerson')?.focus(); return toast('اكتب اسم الشخص المستلم', 'err'); } }
       if (!purpose){ $('#cPur').focus(); return toast('اكتب الغرض من الصرف', 'err'); }
     } else if (kind === 'transfer'){
       toId = S.consTo; toName = S.storesById[toId]?.name || '';
@@ -1576,7 +1578,7 @@ async function pageConsume(){
       toId = central.id; toName = central.name;
     }
     const cart = S.consCart.map(l => ({ ...l })), total = cart.reduce((s,l) => s + num(l.qty), 0);
-    if (!await ask(kind === 'consume' ? `تأكيد صرف ${cart.length} صنف بإجمالي ${total} وحدة إلى «${toName}»؟\nالغرض: ${purpose}`
+       if (!await ask(kind === 'consume' ? `تأكيد صرف ${cart.length} صنف بإجمالي ${total} وحدة إلى «${toName}»؟\nالغرض: ${purpose}${isExt ? '\nالمستلم: ' + person : ''}`
       : `${kind === 'ret' ? 'استرجاع' : 'إرسال'} ${cart.length} صنف بإجمالي ${total} وحدة إلى «${toName}»؟\nتُخصم الكميات من مخزنك الآن، وتُضاف إلى «${toName}» بعد تأكيد الاستلام.`)) return;
     lots = await getLots(st.id);
     const plan = [], short = [];
@@ -1595,7 +1597,7 @@ async function pageConsume(){
     };
     let res;
     try {
-      res = kind === 'consume' ? await runTransaction(db, async tx => {
+      res = kind === 'consume' && !isExt ? await runTransaction(db, async tx => {
         for (const id of tried){ const s = await tx.get(doc(db, 'lots', id)); if (s.exists() && s.data().lastCons === cid) return null; }
         const map = deduct(tx), cur = await readLots(tx, map);
         writeLots(tx, map, cur);
@@ -1610,11 +1612,11 @@ async function pageConsume(){
         writeLots(tx, map, cur);
         const n = num(cSnap.data()?.['tr_' + year]) + 1, no = `${year}/${String(n).padStart(4, '0')}`, tRef = doc(collection(db, 'transfers'));
         tx.set(tRef, {
-          no, fromStoreId:st.id, fromStoreName:st.name, toStoreId:toId, toStoreName:toName, status:'pending', note:purpose, ...(kind === 'ret' ? { kind:'return' } : {}),
+          no, fromStoreId:st.id, fromStoreName:st.name, toStoreId:toId, toStoreName:toName, status:isExt ? 'external' : 'pending', note:isExt ? '' : purpose, ...(isExt ? { external:{ name:toName, person, purpose } } : kind === 'ret' ? { kind:'return' } : {}),
           lines:plan.map(x => ({ itemId:x.itemId, itemName:x.name, unit:x.unit, batch:x.lot.batch || '', expiry:x.lot.expiry || '', qty:x.qty, receivedQty:null })),
           createdBy:S.user.uid, createdByName:S.profile.name || '', createdAt:serverTimestamp()
         });
-        for (const x of plan) addMove(tx, { type:kind === 'ret' ? 'return_out' : 'transfer_out', storeId:st.id, storeName:st.name, toStoreId:toId, toStoreName:toName, itemId:x.itemId, itemName:x.name, batch:x.lot.batch || '', expiry:x.lot.expiry || '', qty:-x.qty, refNo:no, note:purpose });
+        for (const x of plan) addMove(tx, { type:isExt ? 'external_out' : kind === 'ret' ? 'return_out' : 'transfer_out', storeId:st.id, storeName:st.name, toStoreId:toId, toStoreName:toName, itemId:x.itemId, itemName:x.name, batch:x.lot.batch || '', expiry:x.lot.expiry || '', qty:-x.qty, refNo:no, note:isExt ? `الغرض: ${purpose}\nالمستلم: ${person}` : purpose });
         tx.set(cRef, { ['tr_' + year]:n, [mark]:cid }, { merge:true });
         return { id:tRef.id, no };
       });
@@ -1623,12 +1625,12 @@ async function pageConsume(){
     else {
       S.consCart = []; S.consPur = ''; S.consTry = []; saveDraft();
       if (purpose) purH.keep(purpose);
-      if (kind === 'consume' && S.consTo === 'other') partyH.keep(toName);
+      if (isExt){ partyH.keep(toName); S.consPerson = ''; if ($('#cPerson')) $('#cPerson').value = ''; saveDraft(); }
       const dst = (res.no ? `إذن ${res.no} — ` : '') + toName + (purpose ? ' — ' + purpose : '');
       S.consLog.unshift(...cart.map(l => ({ at:new Date(), name:S.itemsById[l.itemId]?.name || l.name, qty:l.qty, purpose:dst })));
       toast(res.no ? `تم إنشاء إذن الصرف رقم ${res.no} إلى «${toName}»` : `تم صرف ${cart.length} صنف بإجمالي ${total} وحدة`);
       if (res.no && $('#cDone')){
-        $('#cDone').innerHTML = `<div class="success">✅ تم إنشاء إذن الصرف رقم <b>${esc(res.no)}</b> إلى «${esc(toName)}». حالته «قيد التسليم» إلى أن يؤكد المستلم الاستلام.
+        $('#cDone').innerHTML = `<div class="success">✅ تم إنشاء إذن الصرف رقم <b>${esc(res.no)}</b> إلى «${esc(toName)}». ${isExt ? 'اطبع الإذن ليوقّعه المستلم.' : 'حالته «قيد التسليم» إلى أن يؤكد المستلم الاستلام.'}
           <div class="row-end"><button class="btn" id="cPrint">✍️ توقيع وطباعة الإذن</button></div></div>`;
         $('#cPrint').onclick = async () => { const s = await getDoc(doc(db, 'transfers', res.id)); viewTransfer({ id:s.id, ...s.data() }); };
       }
