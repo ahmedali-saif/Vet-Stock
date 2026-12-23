@@ -402,7 +402,7 @@ const tsMs = t => t?.toMillis?.() || 0;
 
 function toast(msg, type='ok'){
 const t = $('#toast'); t.textContent = String(msg).replace(/«([^»]*)»/g, '«\u2068$1\u2069»'); t.className = 'toast show ' + type;
-  clearTimeout(toast._t); toast._t = setTimeout(() => t.className = 'toast', 2500);
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.className = 'toast', type === 'err' ? 6000 : 2500);
 }
 function errMsg(e){
   if (e?.code === 'permission-denied') return 'ليست لديك صلاحية لهذه العملية';
@@ -1212,7 +1212,7 @@ async function pageRecvLog(){
     if (!view.length) return toast('لا توجد بيانات للتصدير', 'err');
      const rows = [['التاريخ','الصنف','الوحدة','الكمية','التشغيلة','الانتهاء',refL,'ملاحظات','بواسطة']];
     view.forEach(m => rows.push([fmtTs(m.at), nameOf(m), unitOf(m), num(m.qty), m.batch, fmtExp(m.expiry), m.refNo, moveNotes(m), m.byName]));
-    downloadExcel(`سجل-الاستلام-${new Date().toISOString().slice(0,10)}.xlsx`, rows, 'سجل الاستلام');
+    downloadExcel(`سجل-الاستلام-${new Date().toLocaleDateString('en-CA')}.xlsx`, rows, 'سجل الاستلام');
   };
 }
 /* ---------- 2) صرف لمخزن فرعي (المخزن المركزي) ---------- */
@@ -1548,7 +1548,7 @@ async function pageConsume(){
     if (k === 'consume'){
       if (S.consTo !== 'other') S.consTo = 'clinic';
       $('#cDest').innerHTML = `<label>الجهة *<select id="cParty"><option value="clinic">${esc(clinic)}</option><option value="other" ${S.consTo === 'other' ? 'selected' : ''}>جهة أخرى</option></select></label>
-   ${S.consTo === 'other' ? `<label>اسم الجهة *<input id="cOther" class="inp" list="cPartyList" autocomplete="off" placeholder="مثال: دائرة الثرة الحيوانية بمحافظة" value="${esc(S.consOther || '')}"></label><label>اسم الشخص المستلم *<input id="cPerson" class="inp" autocomplete="off" value="${esc(S.consPerson || '')}"></label>` : ''}`;
+   ${S.consTo === 'other' ? `<label>اسم الجهة *<input id="cOther" class="inp" list="cPartyList" autocomplete="off" placeholder="...مثال: دائرة الثروة الحيوانية بمحافظة" value="${esc(S.consOther || '')}"></label><label>اسم الشخص المستلم *<input id="cPerson" class="inp" autocomplete="off" value="${esc(S.consPerson || '')}"></label>` : ''}`;
     } else if (k === 'transfer'){
       if (!others.some(s => s.id === S.consTo)) S.consTo = '';
       $('#cDest').innerHTML = `<label>المخزن المستلم *<select id="cTo"><option value="">— اختر المخزن —</option>${others.map(s => `<option value="${s.id}" ${S.consTo === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>`;
