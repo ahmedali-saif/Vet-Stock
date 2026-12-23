@@ -960,7 +960,7 @@ async function stockTemplate(){
   const wb = XLSX.utils.book_new(); wb.Workbook = { Views:[{ RTL:true }] };
   XLSX.utils.book_append_sheet(wb, ws, 'الأرصدة'); XLSX.writeFile(wb, 'نموذج-الأرصدة.xlsx');
 }
-async function importStock(file, storeId, done){
+async function importStock(file, storeId, done, direct){
   await loadXLSX();
   const wb = XLSX.read(await file.arrayBuffer(), { cellNF:true, cellText:true }), d1904 = !!wb.Workbook?.WBProps?.date1904;
   const byName = {}; S.items.forEach(i => { const k = normName(i.name); byName[k] = k in byName ? null : i; });
@@ -1019,6 +1019,7 @@ async function importStock(file, storeId, done){
       for (const k of add.slice(i, i + 400)) choice[k] = made[k];   // حتى لا تُضاف مرتين عند إعادة المحاولة
     }
     if (add.length){ await loadItems(); await assignCodes(S.items); }
+    if (direct) return direct(good.map(l => ({ ...l, it:byName[l.key] || S.itemsById[choice[l.key]] })).filter(l => l.it));   // رصيد افتتاحي لمخزن فرعي
     let n = 0;
     for (const l of good){
       const it = byName[l.key] || S.itemsById[choice[l.key]]; if (!it) continue;
@@ -1983,7 +1984,11 @@ async function pageStock(){
       <label>بحث<input id="sQ" class="inp" placeholder="اسم الصنف..."></label>
       <label>عرض<select id="sF"><option value="all">كل الأصناف</option><option value="avail" ${isSub ? 'selected' : ''}>المتوفر فقط</option><option value="low">تحت حد الطلب / نفد</option><option value="near">قريب الانتهاء (${NEAR_EXPIRY_DAYS} يوم)</option><option value="exp">يحتوي على منتهي</option></select></label>
       <label>&nbsp;<button class="btn ghost" id="sCsv" style="width:100%;margin-top:4px">⬇ تنزيل Excel</button></label>
-    </div><div id="sBody"><div class="loading">جارٍ التحميل...</div></div></div>`;
+    </div>
+    <details class="newitem" id="sOpen" hidden style="margin-bottom:12px"><summary>📂 رصيد افتتاحي لهذا المخزن من ملف Excel</summary>
+      <p class="muted">الأعمدة المطلوبة: الصنف، الكمية، تاريخ الانتهاء، ورقم التشغيلة إن وُجد. تُضاف الكميات إلى رصيد المخزن المختار مباشرة بعد التأكيد.</p>
+      <div class="row"><input type="file" id="soFile" accept=".xlsx,.xls,.csv" class="inp" style="max-width:320px"><button class="btn" id="soRead">⬆ قراءة الملف</button><button class="btn ghost" id="soTpl">⬇ نموذج Excel بالأصناف</button></div></details>
+    <div id="sBody"><div class="loading">جارٍ التحميل...</div></div></div>`;
   let data = null;
   const summarize = lots => {
     const g = {};
@@ -2039,6 +2044,7 @@ async function pageStock(){
   };
   const load = async () => {
     const sid = $('#sStore').value; S.stockStore = sid;
+    $('#sOpen').hidden = !(isAdmin() && S.storesById[sid]?.type === 'sub');
     $('#sBody').innerHTML = '<div class="loading">جارٍ التحميل...</div>';
     if (sid === 'ALL'){
       const snap = await getDocs(collection(db, 'lots'));
@@ -2047,6 +2053,31 @@ async function pageStock(){
     draw();
   };
   $('#sStore').onchange = () => load().catch(e => toast(errMsg(e), 'err'));
+  /* رصيد افتتاحي لمخزن فرعي (مدير النظام): يدخل الرصيد مباشرة دون إذن صرف */
+  $('#soTpl').onclick = e => busy(e.target, stockTemplate);
+  $('#soRead').onclick = e => busy(e.target, async () => {
+    const f = $('#soFile').files[0], st = S.storesById[$('#sStore').value];
+    if (!f) return toast('اختر ملف Excel أولاً', 'err');
+    if (!isAdmin() || st?.type !== 'sub') return;
+    await importStock(f, st.id, () => {}, async lines => {
+      const total = lines.reduce((s, l) => s + l.qty, 0);
+      if (!await ask(`إدخال رصيد افتتاحي في «${st.name}»: ${lines.length} سطر بإجمالي ${total} وحدة؟\nتُضاف الكميات إلى رصيد المخزن مباشرة.`)) return;
+      let done = 0;
+      try {
+        for (; done < lines.length; done += 150){
+          const part = lines.slice(done, done + 150);
+          await runTransaction(db, async tx => {
+            const map = new Map();
+            for (const l of part) lotChange(map, { storeId:st.id, itemId:l.it.id, itemName:l.it.name, unit:l.it.unit || '', batch:l.batch, expiry:l.expiry, delta:l.qty });
+            const cur = await readLots(tx, map);
+            writeLots(tx, map, cur);
+            for (const l of part) addMove(tx, { type:'opening', storeId:st.id, storeName:st.name, itemId:l.it.id, itemName:l.it.name, batch:l.batch, expiry:l.expiry, qty:l.qty, refNo:OPENING });
+          });
+        }
+      } catch(err){ throw new Error((done ? `أُدخل ${done} سطر فقط من ${lines.length}، فلا تعد استيراد الملف كاملاً. ` : '') + errMsg(err)); }
+      closeModal(); $('#soFile').value = ''; toast(`تم إدخال الرصيد الافتتاحي: ${lines.length} سطر في «${st.name}»`); await load();
+    });
+  });
   $('#sQ').oninput = draw; $('#sF').onchange = draw;
   $('#sBody').onclick = e => {
     const lb = e.target.closest('[data-lot]'), lot = lb && data.lots.find(l => l.id === lb.dataset.lot);
