@@ -250,21 +250,23 @@ const db = getFirestore(app);
 
 const S = { user:null, profile:null, stores:[], storesById:{}, items:[], itemsById:{}, cart:[], recvCart:[], consCart:[], recvLog:[], consLog:[], page:'' };
 const ROLE_LABEL = { admin:'مدير النظام', central:'أمين المخزن المركزي', head:'رئيس القسم', sub:'أمين مخزن فرعي', pending:'بانتظار التفعيل' };
-const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'], external:['صرف خارجي','info'], rejected:['مرفوض','bad'], returned:['مرفوض — أُعيد للمخزن','info'] };
+const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'], external:['صرف خارجي','info'], rejected:['مرفوض','bad'], returned:['مرفوض — أُعيد للمخزن','info'], destroyed:['مُتلف','bad'] };
 /* الصرف الداخلي: جهات غير المخازن الفرعية */
 const EXT = 'EXT';
 /* اسم المخزن الفرعي كما يظهر في إذن الصرف: الخابورة ← العيادة البيطرية بالخابورة */
 const permitTo = t => {
   const n = String(t.toStoreName || '').trim();
-  return t.external || !n || n.includes('عيادة') || S.storesById[t.toStoreId]?.type === 'central' ? n : 'العيادة البيطرية ب' + n.replace(/^مخزن\s+/, '');
+  return t.external || t.kind === 'destroy' || !n || n.includes('عيادة') || S.storesById[t.toStoreId]?.type === 'central' ? n : 'العيادة البيطرية ب' + n.replace(/^مخزن\s+/, '');
 };
 const EXT_FIELDS = { name:'اسم الجهة', person:'اسم المستلم', purpose:'الغرض من الصرف' };
 const extInfo = x => Object.entries(EXT_FIELDS).filter(([k]) => x?.[k]).map(([k,l]) => `<b>${l}:</b> <bdi>${esc(x[k])}</bdi>`).join(' — ');
 /* كل ما كُتب على الإذن: الغرض والملاحظات وسبب التعديل */
-const trNotes = t => !t ? '' : [['الغرض', t.external?.purpose], ['المستلم', t.external?.person], ['ملاحظات الصرف', t.note], ['ملاحظات الاستلام', t.receiveNote], ['سبب الرفض', t.rejectNote], ['ملاحظات الرجوع', t.returnNote], ['سبب التعديل', t.editNote]]  .filter(([, v]) => v).map(([l, v]) => `${l}: ${v}`).join('\n');
+const noteL = t => t.kind === 'destroy' ? 'طريقة ومكان الإتلاف' : 'ملاحظات الصرف';
+const trNotes = t => !t ? '' : [['الغرض', t.external?.purpose], ['المستلم', t.external?.person], [noteL(t), t.note], ['ملاحظات الاستلام', t.receiveNote], ['سبب الرفض', t.rejectNote], ['ملاحظات الرجوع', t.returnNote], ['سبب التعديل', t.editNote]]  .filter(([, v]) => v).map(([l, v]) => `${l}: ${v}`).join('\n');
 const noteCell = v => `<td style="white-space:pre-line;min-width:170px">${esc(v || '—')}</td>`;
 const sigSlots = t => {   // المُسلِّم والمُستلِم حسب نوع المخزن: مركزي أو فرعي
   const who = (id, k) => `أمين ${S.storesById[id]?.type === 'sub' ? 'المخزن الفرعي' : 'المخزن المركزي'} (${k})`;
+  if (t.kind === 'destroy') return { sender:who(t.fromStoreId, 'القائم بالإتلاف'), receiver:'عضو لجنة الإتلاف', approver:'اعتماد رئيس القسم' };
   return { sender:who(t.fromStoreId, 'المُسلِّم'), receiver:t.external ? 'المُستلِم من الجهة' : who(t.toStoreId, 'المُستلِم'), approver:'اعتماد رئيس القسم' };
 };
 
@@ -757,6 +759,7 @@ const PAGES = [
   { id:'transfers', t:'🧾 أذونات الصرف',           roles:['admin','central','sub','head'], fn:() => pageTransfers() },
   { id:'inlog',     t:'📒 سجل الاستلام',           roles:['sub'],                   fn:() => pageRecvLog() },
   { id:'outlog',    t:'📋 سجل الصرف',             roles:['admin','central','sub','head'], fn:() => pageOutLog() },
+  { id:'expired',   t:'🗑️ منتهي الصلاحية',        roles:['admin','central','sub'], fn:() => pageExpired() },
   { id:'stock',     t:'📊 الأرصدة',               roles:['admin','central','sub','head'], fn:() => pageStock() },
   { id:'items',     t:'🏷️ الأصناف والباركود',      roles:['admin','central'],       fn:() => pageItems() },
   { id:'admin',     t:'⚙️ المخازن والمستخدمين',     roles:['admin'],                 fn:() => pageAdmin() },
@@ -1159,30 +1162,29 @@ async function pageReceive(){
 }
 /* ---------- 1-ب) سجل الاستلام من المورد (دائم) ---------- */
 async function pageRecvLog(){
-  const isSub = role() === 'sub', refL = isSub ? 'المصدر / رقم الإذن' : 'المورد/المستند';
+  const isSub = role() === 'sub', refL = isSub ? 'المصدر / رقم الإذن' : 'المورد / المصدر';
   const st = role() === 'head' ? S.stores.find(s => s.type === 'central') : requireStore(isSub ? 'sub' : 'central');
   if (!st){ if (role() === 'head') $('#main').innerHTML = '<div class="card center"><h3>لا يوجد مخزن مركزي</h3></div>'; return; }
   const mv = collection(db, 'movements'), byStore = where('storeId', '==', st.id);
-  const [snap, trs] = await Promise.all([
-    getDocs(isSub ? query(mv, byStore) : query(mv, byStore, where('type', '==', 'receive_supplier'))),
-    isSub ? getDocs(query(collection(db, 'transfers'), where('toStoreId', '==', st.id))) : null]);
-  let all = snap.docs.map(d => ({ id:d.id, ...d.data() })).sort((a,b) => tsMs(b.at) - tsMs(a.at));
-  if (isSub){   // المخزن الفرعي: الشحنات المستلمة، وما سُحب منها بعد تعديل الإذن، والرصيد الافتتاحي
-    const trByNo = Object.fromEntries(trs.docs.map(d => [d.data().no, d.data()]));
-    all = all.filter(m => ['transfer_in','transfer_in_reverse','opening'].includes(m.type)).map(m => m.type === 'opening' ? m : { ...m,
-      refNo:`${storeName(m.fromStoreId)} — إذن ${m.refNo}${m.type === 'transfer_in_reverse' ? ' (سُحبت بعد تعديل الإذن)' : ''}`,
-      note:m.note || trNotes(trByNo[m.refNo]) });
-  }
-  $('#main').innerHTML = `<div class="card"><h2>📒 سجل الاستلام${isSub ? '' : ' من المورد'} — ${esc(st.name)}</h2>
+  /* المركزي: من المورد + مرتجعات الفروع. الفرعي: الشحنات المستلمة + الرصيد الافتتاحي. ومعهما ما سُحب بعد تعديل الإذن */
+  const types = [isSub ? 'opening' : 'receive_supplier', 'transfer_in', 'transfer_in_reverse'];
+  const [trs, ...snaps] = await Promise.all([getDocs(query(collection(db, 'transfers'), where('toStoreId', '==', st.id))), ...types.map(t => getDocs(query(mv, byStore, where('type', '==', t))))]);
+  const trByNo = Object.fromEntries(trs.docs.map(d => [d.data().no, d.data()]));
+  const all = snaps.flatMap(s => s.docs.map(d => ({ id:d.id, ...d.data() }))).sort((a,b) => tsMs(b.at) - tsMs(a.at)).map(m => !m.type.startsWith('transfer_in') ? m : { ...m,
+    refNo:`${isSub ? '' : '↩️ مرتجع من '}${storeName(m.fromStoreId)} — إذن ${m.refNo}${m.type === 'transfer_in_reverse' ? ' (سُحبت بعد تعديل الإذن)' : ''}`,
+    note:m.note || trNotes(trByNo[m.refNo]) });
+  $('#main').innerHTML = `<div class="card"><h2>📒 سجل الاستلام — ${esc(st.name)}</h2>
     <div class="grid">
       <label>من تاريخ<input id="rlFrom" type="date" required class="inp df" placeholder="يوم / شهر / سنة"></label>
       <label>إلى تاريخ<div class="row" style="flex-wrap:nowrap;margin-top:4px"><input id="rlTo" type="date" required class="inp df" placeholder="يوم / شهر / سنة" style="margin-top:0;flex:1;min-width:0"><button class="btn sm ghost date-clr" id="rlClr" title="مسح التاريخين">✕</button></div></label>
+      ${isSub ? '' : '<label>النوع<select id="rlType"><option value="">الكل</option><option value="sup">من المورد</option><option value="ret">مرتجعات الفروع</option></select></label>'}
       <label>بحث<input id="rlQ" class="inp" placeholder="الصنف / التشغيلة / المورد / المستلم..."></label>
       <label>&nbsp;<button class="btn ghost" id="rlCsv" style="width:100%;margin-top:4px">⬇ تنزيل Excel</button></label>
     </div><div id="rlBody"></div></div>`;
   /* سطور أُلغيت بالطريقة القديمة (قيد سالب مقابل): لا تُعدَّل */
   const off = new Set(), same = (a, b) => a.itemId === b.itemId && (a.batch || '') === (b.batch || '') && a.expiry === b.expiry && num(a.qty) === -num(b.qty);
-  all.filter(m => num(m.qty) < 0).forEach(n => { off.add(n.id); const p = all.find(m => num(m.qty) > 0 && !off.has(m.id) && same(m, n)); if (p) off.add(p.id); });
+  const sup = all.filter(m => m.type === 'receive_supplier');
+  sup.filter(m => num(m.qty) < 0).forEach(n => { off.add(n.id); const p = sup.find(m => num(m.qty) > 0 && !off.has(m.id) && same(m, n)); if (p) off.add(p.id); });
   const nameOf = m => S.itemsById[m.itemId]?.name || m.itemName, unitOf = m => S.itemsById[m.itemId]?.unit || '';
   let view = [];
   const draw = () => {
@@ -1193,12 +1195,13 @@ async function pageRecvLog(){
       const d = m.at?.toDate ? m.at.toDate().toLocaleDateString('en-CA') : '';
       if (f && d < f) return false;
       if (t && d > t) return false;
+      const ty = $('#rlType')?.value; if (ty && (ty === 'sup') !== (m.type === 'receive_supplier')) return false;
       return !q || [nameOf(m), m.batch, m.refNo, moveNotes(m), m.byName].some(v => String(v || '').toLowerCase().includes(q));
     });
     const total = view.reduce((s,m) => s + num(m.qty), 0);
     $('#rlBody').innerHTML = view.length ? `<p class="muted">عدد العمليات: ${view.length} — إجمالي الوحدات: ${total}</p>
       <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>${refL}</th><th>ملاحظات</th><th>بواسطة</th>${isAdmin() ? '<th></th>' : ''}</tr></thead><tbody>
-      ${view.map(m => `<tr class="${m.void ? 'row-bad' : ''}"><td>${fmtTs(m.at)}</td><td>${esc(nameOf(m))} <small class="muted">${esc(unitOf(m))}</small></td><td class="num">${num(m.qty)}</td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(m.refNo || '')}</td>${noteCell(moveNotes(m))}<td>${esc(m.byName || '')}</td>${isAdmin() ? `<td>${m.void || off.has(m.id) ? '' : `<button class="btn sm ghost" data-rme="${m.id}">✏️ تعديل</button>`}</td>` : ''}</tr>`).join('')}
+      ${view.map(m => `<tr class="${m.void ? 'row-bad' : ''}"><td>${fmtTs(m.at)}</td><td>${esc(nameOf(m))} <small class="muted">${esc(unitOf(m))}</small></td><td class="num">${num(m.qty)}</td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(m.refNo || '')}</td>${noteCell(moveNotes(m))}<td>${esc(m.byName || '')}</td>${isAdmin() ? `<td>${m.void || off.has(m.id) || m.type !== 'receive_supplier' ? '' : `<button class="btn sm ghost" data-rme="${m.id}">✏️ تعديل</button>`}</td>` : ''}</tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">لا توجد عمليات استلام مطابقة</p>';
   };
   draw();
@@ -1206,7 +1209,7 @@ async function pageRecvLog(){
     const b = e.target.closest('[data-rme]'), m = b && all.find(x => x.id === b.dataset.rme); if (!m) return;
     editRecvMove(m, async () => { const s = await getDoc(doc(db, 'movements', m.id)); Object.assign(m, s.data()); if ($('#rlBody')) draw(); });
   };
-  ['rlFrom','rlTo','rlQ'].forEach(id => $('#' + id).addEventListener('input', draw));
+  ['rlFrom','rlTo','rlQ','rlType'].forEach(id => $('#' + id)?.addEventListener('input', draw));
   $('#rlClr').onclick = e => { e.preventDefault(); ['#rlFrom','#rlTo'].forEach(s => { $(s).value = ''; }); draw(); };
   $('#rlCsv').onclick = () => {
     if (!view.length) return toast('لا توجد بيانات للتصدير', 'err');
@@ -1710,24 +1713,100 @@ async function pageConsume(){
   });
 }
 
+/* ---------- 4-ب) منتهي الصلاحية: استرجاع إلى المركزي أو إتلاف بمحضر ---------- */
+async function pageExpired(){
+  const st = requireStore(); if (!st) return;
+  const isSub = st.type === 'sub', central = S.stores.find(s => s.type === 'central');
+  let lots = [], cid = newId();
+  $('#main').innerHTML = `<div class="card"><h2>🗑️ منتهي الصلاحية — ${esc(st.name)}</h2>
+      <p class="muted">حدّد التشغيلات، وعدّل الكمية إذا كانت مختلفة، ثم اختر الإجراء. تُخصم الكميات من رصيد المخزن بعد التأكيد.</p><div id="xBody"></div></div>
+    <div class="card" id="xAct" hidden><div class="grid">
+        <label>الإجراء *<select id="xKind">${isSub ? '<option value="ret">↩️ استرجاع إلى المخزن المركزي</option>' : ''}<option value="destroy">🗑️ إتلاف بمحضر</option></select></label>
+        <label id="xWitW">عضو لجنة الإتلاف<input id="xWit" class="inp" placeholder="يوقّع على المحضر المطبوع"></label></div>
+      <label><span id="xNoteL"></span><input id="xNote" class="inp"></label><p class="muted" id="xHint"></p>
+      <div class="row-end"><button class="btn danger" id="xSave"></button></div></div>
+    <div id="xDone"></div>`;
+  const kind = () => $('#xKind').value;
+  const sync = () => {
+    const d = kind() === 'destroy'; $('#xWitW').hidden = !d;
+    $('#xNoteL').textContent = d ? 'طريقة ومكان الإتلاف *' : 'ملاحظات';
+    $('#xHint').textContent = d ? 'لا يمكن التراجع عن الإتلاف بعد التأكيد. يصدر محضر مرقّم للطباعة والتوقيع.' : 'يصدر إذن بحالة «قيد التسليم»، وتُضاف الكميات إلى المركزي بعد تأكيد استلامها، ثم يُتلفها المركزي من هذه الصفحة.';
+    $('#xSave').textContent = d ? '🗑️ تأكيد الإتلاف وإصدار المحضر' : '✔ اعتماد الاسترجاع وإنشاء الإذن';
+  };
+  $('#xKind').onchange = sync; sync();
+  const load = async () => {
+    lots = (await getLots(st.id)).filter(l => (daysTo(l.expiry) ?? 1) < 0);
+    if (!$('#xBody')) return;
+    $('#xAct').hidden = !lots.length;
+    $('#xBody').innerHTML = lots.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th><input type="checkbox" id="xAll" title="تحديد الكل"></th><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">الموجود</th><th class="num">الكمية</th></tr></thead><tbody>
+      ${lots.map((l,i) => `<tr><td><input type="checkbox" data-xs="${i}"></td><td><b>${esc(S.itemsById[l.itemId]?.name || l.itemName)}</b> <small class="muted">${esc(l.unit || '')}</small></td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td><td class="num">${num(l.qty)}</td>
+        <td class="num"><input type="number" min="1" max="${num(l.qty)}" class="inp" style="width:95px;text-align:center" data-xq="${i}" value="${num(l.qty)}"></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">لا توجد أصناف منتهية الصلاحية في المخزن ✅</p>';
+  };
+  $('#xBody').onchange = e => {
+    if (e.target.id === 'xAll') $$('[data-xs]').forEach(c => c.checked = e.target.checked);
+    const q = e.target.closest('[data-xq]'); if (q) $(`[data-xs="${q.dataset.xq}"]`).checked = true;
+  };
+  $('#xSave').onclick = e => busy(e.target, async () => {
+    const d = kind() === 'destroy', note = $('#xNote').value.trim(), witness = d ? $('#xWit').value.trim() : '';
+    const pick = $$('[data-xs]').filter(c => c.checked).map(c => ({ l:lots[+c.dataset.xs], qty:Number($(`[data-xq="${c.dataset.xs}"]`).value) }));
+    if (!pick.length) return toast('حدّد الأصناف أولاً', 'err');
+    const bad = pick.find(p => !Number.isInteger(p.qty) || p.qty <= 0 || p.qty > num(p.l.qty));
+    if (bad) return toast(`كمية غير صحيحة: «${bad.l.itemName}» (الموجود ${num(bad.l.qty)})`, 'err');
+    if (pick.length > 150) return toast('الحد الأقصى 150 تشغيلة في المرة الواحدة', 'err');
+    if (d && !note){ $('#xNote').focus(); return toast('اكتب طريقة ومكان الإتلاف', 'err'); }
+    if (!d && !central) return toast('لا يوجد مخزن مركزي في النظام', 'err');
+    const total = pick.reduce((s,p) => s + p.qty, 0), toId = d ? 'DESTROY' : central.id, toName = d ? 'إتلاف' : central.name;
+    if (!await ask(d ? `إتلاف ${pick.length} تشغيلة بإجمالي ${total} وحدة؟\nتُخصم من رصيد «${st.name}» نهائياً، ولا يمكن التراجع.` : `استرجاع ${pick.length} تشغيلة منتهية بإجمالي ${total} وحدة إلى «${toName}»؟`)) return;
+    const res = await runTransaction(db, async tx => {
+      const year = new Date().getFullYear(), cRef = doc(db, 'meta', 'counters'), mark = 'disp_' + S.user.uid, cs = (await tx.get(cRef)).data();
+      if (cs?.[mark] === cid) return null;
+      const map = new Map(), nm = l => S.itemsById[l.itemId]?.name || l.itemName;
+      for (const { l, qty } of pick) lotChange(map, { storeId:st.id, itemId:l.itemId, itemName:nm(l), unit:l.unit, batch:l.batch, expiry:l.expiry, delta:-qty });
+      const cur = await readLots(tx, map);
+      writeLots(tx, map, cur);
+      const n = num(cs?.['tr_' + year]) + 1, no = `${year}/${String(n).padStart(4, '0')}`, tRef = doc(collection(db, 'transfers'));
+      const memo = d ? note : 'أصناف منتهية الصلاحية' + (note ? ' — ' + note : '');
+      tx.set(tRef, { no, fromStoreId:st.id, fromStoreName:st.name, toStoreId:toId, toStoreName:toName, status:d ? 'destroyed' : 'pending', kind:d ? 'destroy' : 'return', note:memo, ...(d ? { witness } : {}),
+        lines:pick.map(({ l, qty }) => ({ itemId:l.itemId, itemName:nm(l), unit:l.unit || '', batch:l.batch || '', expiry:l.expiry || '', qty, receivedQty:null })),
+        createdBy:S.user.uid, createdByName:S.profile.name || '', createdAt:serverTimestamp() });
+      for (const { l, qty } of pick) addMove(tx, { type:d ? 'destroy_out' : 'return_out', storeId:st.id, storeName:st.name, toStoreId:toId, toStoreName:toName, itemId:l.itemId, itemName:nm(l), batch:l.batch || '', expiry:l.expiry || '', qty:-qty, refNo:no, note:memo });
+      tx.set(cRef, { ['tr_' + year]:n, [mark]:cid }, { merge:true });
+      return { id:tRef.id, no };
+    });
+    cid = newId();
+    toast(!res ? 'سبق حفظ هذه العملية قبل انقطاع الاتصال، ولم تُحفظ مرة أخرى' : d ? `تم إصدار محضر الإتلاف رقم ${res.no}` : `تم إنشاء إذن الاسترجاع رقم ${res.no}`);
+    if (!$('#xBody')) return;
+    $('#xNote').value = $('#xWit').value = '';
+    if (res){
+      $('#xDone').innerHTML = `<div class="success">✅ ${d ? 'محضر الإتلاف' : 'إذن الاسترجاع'} رقم <b>${esc(res.no)}</b> جاهز.<div class="row-end"><button class="btn" id="xPrint">✍️ توقيع وطباعة</button></div></div>`;
+      $('#xPrint').onclick = async () => { const s = await getDoc(doc(db, 'transfers', res.id)); viewTransfer({ id:s.id, ...s.data() }); };
+    }
+    await load();
+  });
+  await load();
+}
+
 /* ---------- 5) أذونات الصرف ---------- */
 async function pageTransfers(){
   const isSub = role() === 'sub';
-  let list;
+  let list, more = false, lim = 300; const looked = new Set();
+  const fetchAll = async () => {
   if (isSub){
     const snaps = await Promise.all(['toStoreId', 'fromStoreId'].map(f => getDocs(query(collection(db, 'transfers'), where(f, '==', myStoreId())))));
     list = snaps.flatMap(s => s.docs.map(d => ({ id:d.id, ...d.data() })));
   } else {
-    const snap = await getDocs(query(collection(db, 'transfers'), orderBy('createdAt', 'desc'), limit(300)));
-    list = snap.docs.map(d => ({ id:d.id, ...d.data() }));
+    const snap = await getDocs(query(collection(db, 'transfers'), orderBy('createdAt', 'desc'), limit(lim)));
+    list = snap.docs.map(d => ({ id:d.id, ...d.data() })); more = list.length === lim;
   }
   list.sort((a,b) => tsMs(b.createdAt) - tsMs(a.createdAt));
+  };
+  await fetchAll();
   $('#main').innerHTML = `<div class="card"><h2>🧾 أذونات الصرف</h2>
     <div class="grid">
       <label>بحث برقم الإذن<input id="tQ" class="inp" dir="ltr"></label>
       <label>الحالة<select id="tS"><option value="">الكل</option>${Object.entries(STATUS).map(([k,v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select></label>
       ${isSub ? '' : `<label>المخزن المستلم<select id="tTo"><option value="">الكل</option><option value="${EXT}">صرف داخلي (جهات أخرى)</option>${S.stores.filter(s => s.type === 'sub').map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>`}
-    </div><div id="tBody"></div></div>`;
+    </div><div id="tBody"></div><div class="row-end" id="tMoreW" hidden><button class="btn ghost" id="tMore">⬇ تحميل أذونات أقدم</button></div></div>`;
   const draw = () => {
     const q = $('#tQ').value.trim(), s = $('#tS').value, to = $('#tTo')?.value || '';
     const rows = list.filter(t => (!q || (t.no || '').includes(q)) && (!s || t.status === s) && (!to || t.toStoreId === to));
@@ -1735,9 +1814,15 @@ async function pageTransfers(){
       ${rows.map(t => { const st = STATUS[t.status] || [t.status, 'info']; return `<tr><td><b class="mono">${esc(t.no)}</b></td><td>${fmtTs(t.createdAt)}</td><td>${esc(t.fromStoreName)}</td><td>${esc(t.toStoreName)}</td><td class="num">${(t.lines || []).length}</td>
         <td><span class="badge ${st[1]}">${st[0]}</span></td><td>${t.receivedAt ? fmtTs(t.receivedAt) : '—'}</td>${noteCell(trNotes(t))}
         <td class="row"><button class="btn sm ghost" data-view="${t.id}">عرض</button><button class="btn sm" data-print="${t.id}">🖨️</button></td></tr>`; }).join('')}
-    </tbody></table></div>` : '<p class="muted">لا توجد أذونات</p>';
+    </tbody></table></div>` : `<p class="muted">${more ? 'لا توجد أذونات مطابقة ضمن المحمّل. اكتب رقم الإذن كاملاً (مثال: 2026/0005) أو حمّل الأقدم.' : 'لا توجد أذونات'}</p>`;
+    $('#tMoreW').hidden = !more;
+    if (more && /^\d{4}\/\d{4,}$/.test(q) && !looked.has(q) && !list.some(t => t.no === q)){   // رقم كامل: يُبحث عنه في كل الأذونات
+      looked.add(q);
+      getDocs(query(collection(db, 'transfers'), where('no', '==', q))).then(s => { s.docs.forEach(d => list.push({ id:d.id, ...d.data() })); if (s.size && $('#tBody')) draw(); }).catch(e => toast(errMsg(e), 'err'));
+    }
   };
   draw();
+  $('#tMore').onclick = e => busy(e.target, async () => { lim += 300; looked.clear(); await fetchAll(); if ($('#tBody')) draw(); });
   ['tQ','tS','tTo'].forEach(id => $('#' + id)?.addEventListener('input', draw));
   $('#tBody').onclick = e => {
     const v = e.target.closest('[data-view]'), p = e.target.closest('[data-print]');
@@ -1747,7 +1832,7 @@ async function pageTransfers(){
 }
 function viewTransfer(t){
   const st = STATUS[t.status] || [t.status, 'info'];
-  openModal(`<h3>إذن صرف رقم <span class="mono">${esc(t.no)}</span> <span class="badge ${st[1]}">${st[0]}</span></h3>
+  openModal(`<h3>${t.kind === 'destroy' ? 'محضر إتلاف' : 'إذن صرف'} رقم <span class="mono">${esc(t.no)}</span> <span class="badge ${st[1]}">${st[0]}</span></h3>
     <p class="muted">من ${esc(t.fromStoreName)} إلى ${esc(permitTo(t))}<br>الإنشاء: ${fmtTs(t.createdAt)} — ${esc(t.createdByName || '')}
     ${t.receivedAt ? `<br>الاستلام: ${fmtTs(t.receivedAt)} — ${esc(t.receivedByName || '')}` : ''}</p>
     ${t.rejectedAt ? `<p style="background:#fef2f2;border-radius:8px;padding:8px">🚫 رُفضت الشحنة: ${fmtTs(t.rejectedAt)} — ${esc(t.rejectedByName || '')}<br><b>سبب الرفض:</b> ${esc(t.rejectNote || '')}</p>` : ''}
@@ -1756,13 +1841,13 @@ function viewTransfer(t){
     <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">المرسل</th><th class="num">المستلم</th>${t.returnedAt ? '<th class="num">رجع للمرسِل</th>' : ''}</tr></thead><tbody>
     ${(t.lines || []).map(l => `<tr class="${l.receivedQty != null && l.receivedQty !== l.qty ? 'row-diff' : ''}"><td>${esc(l.itemName)}</td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td><td class="num">${l.qty}</td><td class="num">${l.receivedQty ?? '—'}</td>${t.returnedAt ? `<td class="num">${l.returnedQty ?? '—'}</td>` : ''}</tr>`).join('')}
     </tbody></table></div>
-    ${t.note ? `<p><b>ملاحظات الصرف:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
+    ${t.note ? `<p><b>${noteL(t)}:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
     ${t.editedAt ? `<p style="background:#fffbeb;border-radius:8px;padding:8px">✏️ عُدّل ${num(t.editCount) || 1} مرة — آخر تعديل: ${fmtTs(t.editedAt)} بواسطة ${esc(t.editedByName || '')}<br><b>السبب:</b> ${esc(t.editNote || '')}</p>` : ''}
     <h4 style="margin:14px 0 8px">✍️ التوقيعات</h4>
     <div class="sig-grid">${Object.entries(sigSlots(t)).map(([k,label]) => { const s = (t.signatures || {})[k]; return `<div class="sig-box"><div class="muted">${label}</div>
       ${s ? `${sigImg(s.img)}<div><b>${esc(s.name)}</b><br><small class="muted">${fmtTs(s.at)}</small></div>`
-          : canSign(t, k) ? `<button class="btn sm" data-sign="${k}" style="margin-top:20px">✍️ توقيع</button>` : `<div class="muted" style="margin-top:20px">${t.external && k === 'receiver' ? 'يوقّع على النسخة المطبوعة' : 'لم يُوقّع بعد'}</div>`}</div>`; }).join('')}</div>
-    <div class="row-end"><button class="btn ghost" id="vClose">إغلاق</button>${role() === 'admin' && !t.returnedAt ? '<button class="btn ghost" id="vEdit">✏️ تعديل الإذن</button>' : ''}${canReturn(t) ? '<button class="btn" id="vBack">↩️ تأكيد الرجوع</button>' : ''}<button class="btn" id="vPrint">🖨️ طباعة</button></div>`);  $('#vClose').onclick = closeModal;
+          : canSign(t, k) ? `<button class="btn sm" data-sign="${k}" style="margin-top:20px">✍️ توقيع</button>` : `<div class="muted" style="margin-top:20px">${(t.external || t.kind === 'destroy') && k === 'receiver' ? 'يوقّع على النسخة المطبوعة' : 'لم يُوقّع بعد'}</div>`}</div>`; }).join('')}</div>
+    <div class="row-end"><button class="btn ghost" id="vClose">إغلاق</button>${role() === 'admin' && !t.returnedAt && t.kind !== 'destroy' ? '<button class="btn ghost" id="vEdit">✏️ تعديل الإذن</button>' : ''}${canReturn(t) ? '<button class="btn" id="vBack">↩️ تأكيد الرجوع</button>' : ''}<button class="btn" id="vPrint">🖨️ طباعة</button></div>`);  $('#vClose').onclick = closeModal;
   $('#vEdit')?.addEventListener('click', () => editTransfer(t));
   $('#vBack')?.addEventListener('click', () => returnModal(t));
   $('#vPrint').onclick = () => printTransfer(t);
@@ -1958,17 +2043,17 @@ const d = l.receivedQty != null && l.receivedQty !== l.qty ? `نقص ${l.qty - l
   $('#printArea').innerHTML = `<table class="pr pr-page"><thead><tr><td>
     <div class="pr-head"><div>${ORG.map(x => `<div>${esc(x)}</div>`).join('')}</div>
       <img class="pr-logo" src="${LOGO}" alt="شعار الوزارة">
-      <div style="text-align:left"><h2>إذن صرف أدوية بيطرية</h2><div>رقم الإذن: <b>${esc(t.no)}</b></div><div>التاريخ: ${fmtTs(t.createdAt)}</div></div></div>
+      <div style="text-align:left"><h2>${t.kind === 'destroy' ? 'محضر إتلاف أدوية منتهية' : 'إذن صرف أدوية بيطرية'}</h2><div>رقم الإذن: <b>${esc(t.no)}</b></div><div>التاريخ: ${fmtTs(t.createdAt)}</div></div></div>
     <table class="pr-info"><tr><td><b>من:</b> ${esc(t.fromStoreName)}</td><td><b>إلى:</b> ${esc(permitTo(t))}</td><td><b>الحالة:</b> ${st[0]}</td></tr></table>
     </td></tr></thead>
     <tfoot><tr><td><div class="pr-sign">${Object.entries(sigSlots(t)).map(([k,label]) => { const s = (t.signatures || {})[k];
-      const fallback = k === 'sender' ? t.createdByName : k === 'receiver' ? (t.external?.person || t.receivedByName) : '';
+      const fallback = k === 'sender' ? t.createdByName : k === 'receiver' ? (t.external?.person || t.witness || t.receivedByName) : '';
       return `<div>${label}<br>${s ? `${sigImg(s.img, 'pr-sig')}<br><b>${esc(s.name)}</b><br><small>وُقّع إلكترونياً: ${fmtTs(s.at)}</small>` : `<br>${esc(fallback || '')}<br><br>التوقيع:`}</div>`; }).join('')}
     </div></td></tr></tfoot>
     <tbody><tr><td>
-    <table class="pr-tbl"><thead><tr><th>م</th><th>الصنف</th><th>الوحدة</th><th>رقم التشغيلة</th><th>تاريخ الانتهاء</th><th>الكمية المصروفة</th><th>ملاحظات</th></tr></thead><tbody>${rows}</tbody></table>
+    <table class="pr-tbl"><thead><tr><th>م</th><th>الصنف</th><th>الوحدة</th><th>رقم التشغيلة</th><th>تاريخ الانتهاء</th><th>${t.kind === 'destroy' ? 'الكمية المُتلفة' : 'الكمية المصروفة'}</th><th>ملاحظات</th></tr></thead><tbody>${rows}</tbody></table>
     ${t.external?.purpose ? `<p><b>الغرض من الصرف:</b> ${esc(t.external.purpose)}</p>` : ''}
-    ${t.note ? `<p><b>ملاحظات الصرف:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
+    ${t.note ? `<p><b>${noteL(t)}:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
     ${t.rejectedAt ? `<p><b>رُفضت الشحنة:</b> ${fmtTs(t.rejectedAt)} — ${esc(t.rejectedByName || '')} — <b>السبب:</b> ${esc(t.rejectNote || '')}</p>` : ''}${t.returnedAt ? `<p><b>أُكّد رجوع الأصناف:</b> ${fmtTs(t.returnedAt)} — ${esc(t.returnedByName || '')}${t.returnNote ? ' — ' + esc(t.returnNote) : ''}</p>` : ''}
     </td></tr></tbody></table>`;
   Promise.all($$('#printArea img').map(i => i.decode().catch(() => {}))).then(() => setTimeout(() => window.print(), 100));
@@ -1977,7 +2062,7 @@ const d = l.receivedQty != null && l.receivedQty !== l.qty ? `نقص ${l.qty - l
 async function pageOutLog(){
   const isSub = role() === 'sub';
   if (isSub && !requireStore('sub')) return;
-  const TYPES = { transfer_out:'صرف لمخزن فرعي', return_out:'استرجاع للمخزن المركزي', external_out:'صرف داخلي — جهة أخرى', transfer_edit:'تعديل إذن صرف', return_in:'رجوع شحنة إلى المخزن', consume:'صرف داخلي' };
+  const TYPES = { transfer_out:'صرف لمخزن فرعي', return_out:'استرجاع للمخزن المركزي', external_out:'صرف داخلي — جهة أخرى', transfer_edit:'تعديل إذن صرف', return_in:'رجوع شحنة إلى المخزن', destroy_out:'إتلاف منتهي الصلاحية', consume:'صرف داخلي' };
   const def = isSub ? myStoreId() : 'ALL';
   const opts = (isSub ? [S.storesById[myStoreId()]] : S.stores).map(s => `<option value="${s.id}" ${s.id === def ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
   $('#main').innerHTML = `<div class="card"><h2>📋 سجل الصرف</h2>
@@ -2040,7 +2125,7 @@ async function pageOutLog(){
   $('#xlClr').onclick = e => { e.preventDefault(); ['#xlFrom','#xlTo'].forEach(s => { $(s).value = ''; }); draw(); };
   $('#xlCsv').onclick = () => {
     if (!view.length) return toast('لا توجد بيانات للتصدير', 'err');
-    const date = new Date().toISOString().slice(0,10);
+    const date = new Date().toLocaleDateString('en-CA');
     if ($('#xlMode').value === 'sum'){
       const rows = [['الصنف','الوحدة','إجمالي المصروف','عدد العمليات']];
       sumRows.forEach(r => rows.push([r.name, r.unit, r.qty, r.n]));
@@ -2167,7 +2252,7 @@ async function pageStock(){
     const tr = e.target.closest('tr[data-x]'); if (!tr) return; const d = document.getElementById('d_' + tr.dataset.x); if (d) d.hidden = !d.hidden; };
   $('#sCsv').onclick = () => {
     if (!data?.view) return;
-    const date = new Date().toISOString().slice(0,10);
+    const date = new Date().toLocaleDateString('en-CA');
     if (data.mode === 'one'){
       const rows = [['الصنف','الوحدة','الرصيد الصالح','منتهي','أقرب انتهاء','حد الطلب']];
       data.view.forEach(r => rows.push([r.name, r.unit, r.usable, r.expired, r.nearest ? fmtExp(r.nearest) : '', r.min]));
