@@ -1483,7 +1483,7 @@ async function pageConsume(){
     if (k === 'consume'){
       if (S.consTo !== 'other') S.consTo = 'clinic';
       $('#cDest').innerHTML = `<label>الجهة *<select id="cParty"><option value="clinic">${esc(clinic)}</option><option value="other" ${S.consTo === 'other' ? 'selected' : ''}>جهة أخرى</option></select></label>
-   ${S.consTo === 'other' ? `<label>اسم الجهة *<input id="cOther" class="inp" list="cPartyList" autocomplete="off" placeholder="مثال: حملة التحصين الميدانية" value="${esc(S.consOther || '')}"></label><label>اسم الشخص المستلم *<input id="cPerson" class="inp" autocomplete="off" value="${esc(S.consPerson || '')}"></label>` : ''}`;
+   ${S.consTo === 'other' ? `<label>اسم الجهة *<input id="cOther" class="inp" list="cPartyList" autocomplete="off" placeholder="مثال: دائرة الثرة الحيوانية بمحافظة" value="${esc(S.consOther || '')}"></label><label>اسم الشخص المستلم *<input id="cPerson" class="inp" autocomplete="off" value="${esc(S.consPerson || '')}"></label>` : ''}`;
     } else if (k === 'transfer'){
       if (!others.some(s => s.id === S.consTo)) S.consTo = '';
       $('#cDest').innerHTML = `<label>المخزن المستلم *<select id="cTo"><option value="">— اختر المخزن —</option>${others.map(s => `<option value="${s.id}" ${S.consTo === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>`;
