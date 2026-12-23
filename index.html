@@ -250,7 +250,7 @@ const db = getFirestore(app);
 
 const S = { user:null, profile:null, stores:[], storesById:{}, items:[], itemsById:{}, cart:[], recvCart:[], consCart:[], recvLog:[], consLog:[], page:'' };
 const ROLE_LABEL = { admin:'مدير النظام', central:'أمين المخزن المركزي', head:'رئيس القسم', sub:'أمين مخزن فرعي', pending:'بانتظار التفعيل' };
-const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'], external:['صرف خارجي','info'] };
+const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'], external:['صرف خارجي','info'], rejected:['مرفوض','bad'], returned:['مرفوض — أُعيد للمخزن','info'] };
 /* الصرف الداخلي: جهات غير المخازن الفرعية */
 const EXT = 'EXT';
 /* اسم المخزن الفرعي كما يظهر في إذن الصرف: الخابورة ← العيادة البيطرية بالخابورة */
@@ -261,8 +261,7 @@ const permitTo = t => {
 const EXT_FIELDS = { name:'اسم الجهة', person:'اسم المستلم', purpose:'الغرض من الصرف' };
 const extInfo = x => Object.entries(EXT_FIELDS).filter(([k]) => x?.[k]).map(([k,l]) => `<b>${l}:</b> <bdi>${esc(x[k])}</bdi>`).join(' — ');
 /* كل ما كُتب على الإذن: الغرض والملاحظات وسبب التعديل */
-const trNotes = t => !t ? '' : [['الغرض', t.external?.purpose], ['المستلم', t.external?.person], ['ملاحظات الصرف', t.note], ['ملاحظات الاستلام', t.receiveNote], ['سبب التعديل', t.editNote]]
-  .filter(([, v]) => v).map(([l, v]) => `${l}: ${v}`).join('\n');
+const trNotes = t => !t ? '' : [['الغرض', t.external?.purpose], ['المستلم', t.external?.person], ['ملاحظات الصرف', t.note], ['ملاحظات الاستلام', t.receiveNote], ['سبب الرفض', t.rejectNote], ['ملاحظات الرجوع', t.returnNote], ['سبب التعديل', t.editNote]]  .filter(([, v]) => v).map(([l, v]) => `${l}: ${v}`).join('\n');
 const noteCell = v => `<td style="white-space:pre-line;min-width:170px">${esc(v || '—')}</td>`;
 const sigSlots = t => {   // المُسلِّم والمُستلِم حسب نوع المخزن: مركزي أو فرعي
   const who = (id, k) => `أمين ${S.storesById[id]?.type === 'sub' ? 'المخزن الفرعي' : 'المخزن المركزي'} (${k})`;
@@ -1369,10 +1368,74 @@ async function pageIncoming(){
   const st = requireStore(role() === 'sub' ? 'sub' : 'central'); if (!st) return;   // المركزي يستلم المرتجعات
   const snap = await getDocs(query(collection(db, 'transfers'), where('toStoreId', '==', st.id), where('status', '==', 'pending')));
   const list = snap.docs.map(d => ({ id:d.id, ...d.data() })).sort((a,b) => tsMs(b.createdAt) - tsMs(a.createdAt));
-  $('#main').innerHTML = `<div class="card"><h2>📦 الشحنات الواردة بانتظار الاستلام — ${esc(st.name)}</h2>
+  /* شحنات أرسلها هذا المخزن ورُفضت أو نقصت: تنتظر تأكيد رجوع الأصناف إليه */
+  const bs = await Promise.all(['rejected', 'received_diff'].map(s => getDocs(query(collection(db, 'transfers'), where('fromStoreId', '==', st.id), where('status', '==', s)))));
+  const back = bs.flatMap(s => s.docs.map(d => ({ id:d.id, ...d.data() }))).filter(canReturn).sort((a,b) => tsMs(b.createdAt) - tsMs(a.createdAt));
+  $('#main').innerHTML = `${back.length ? `<div class="card"><h2>↩️ شحنات أرسلتها وتنتظر تأكيد رجوع الأصناف (${back.length})</h2>
+    ${back.map(t => `<div class="tr-card" style="background:#fef2f2"><div><b>إذن رقم ${esc(t.no)}</b> <span class="badge ${STATUS[t.status][1]}">${STATUS[t.status][0]}</span><br><small class="muted">إلى ${esc(t.toStoreName)} — ${t.status === 'rejected' ? `رفضها ${esc(t.rejectedByName || '')} ${fmtTs(t.rejectedAt)}` : `استلمها ${esc(t.receivedByName || '')} ${fmtTs(t.receivedAt)}`} — لم يُستلم: ${t.lines.reduce((s,l) => s + missQty(t, l), 0)} وحدة</small>${t.rejectNote || t.receiveNote ? `<br><small><b>السبب:</b> ${esc(t.rejectNote || t.receiveNote)}</small>` : ''}</div>
+      <div class="row"><button class="btn sm ghost" data-bview="${t.id}">عرض</button><button class="btn" data-back="${t.id}">↩️ تأكيد الرجوع</button></div></div>`).join('')}</div>` : ''}<div class="card"><h2>📦 الشحنات الواردة بانتظار الاستلام — ${esc(st.name)}</h2>
     ${list.length ? list.map(t => `<div class="tr-card"><div><b>إذن رقم ${esc(t.no)}</b><br><small class="muted">من ${esc(t.fromStoreName)} — ${fmtTs(t.createdAt)} — ${t.lines.length} بند — بواسطة ${esc(t.createdByName || '')}</small>${t.note ? `<br><small><b>ملاحظات:</b> ${esc(t.note)}</small>` : ''}</div>
       <button class="btn" data-open="${t.id}">فتح واستلام</button></div>`).join('') : '<p class="muted">لا توجد شحنات بانتظار الاستلام ✅</p>'}</div>`;
-  $('#main').onclick = e => { const b = e.target.closest('[data-open]'); if (b){ $('#main').onclick = null; openReceive(list.find(t => t.id === b.dataset.open), st); } };
+  $('#main').onclick = e => {
+    const bk = e.target.closest('[data-back]'), bv = e.target.closest('[data-bview]');
+    if (bk) return returnModal(back.find(t => t.id === bk.dataset.back));
+    if (bv) return viewTransfer(back.find(t => t.id === bv.dataset.bview));
+    const b = e.target.closest('[data-open]'); if (b){ $('#main').onclick = null; openReceive(list.find(t => t.id === b.dataset.open), st); } };
+}
+/* ---------- رفض الشحنة، ورجوع ما لم يُستلم إلى المخزن المرسِل ---------- */
+const missQty = (t, l) => t.status === 'rejected' ? num(l.qty) : t.status === 'received_diff' ? Math.max(0, num(l.qty) - num(l.receivedQty)) : 0;
+const canReturn = t => !t.returnedAt && ['admin','central','sub'].includes(role()) && myStoreId() === t.fromStoreId && (t.lines || []).some(l => missQty(t, l) > 0);
+function rejectModal(t){
+  openModal(`<h3>🚫 رفض الشحنة — إذن رقم <span class="mono">${esc(t.no)}</span></h3>
+    <p>تُرفض الشحنة كاملة ولا يدخل شيء إلى رصيدك. أعد الأصناف إلى «${esc(t.fromStoreName)}»، وتعود الكميات إلى رصيده بعد أن يؤكد رجوعها.</p>
+    <label>سبب الرفض *<textarea id="rjNote" rows="3" placeholder="مثال: أصناف غير مطلوبة / تلف أثناء النقل"></textarea></label>
+    <div class="row-end"><button class="btn ghost" id="rjCancel">إلغاء</button><button class="btn danger" id="rjOk">تأكيد الرفض</button></div>`);
+  $('#rjNote').focus(); $('#rjCancel').onclick = closeModal;
+  $('#rjOk').onclick = e => busy(e.target, async () => {
+    const note = $('#rjNote').value.trim(), ref = doc(db, 'transfers', t.id);
+    if (!note) return toast('اكتب سبب الرفض', 'err');
+    await runTransaction(db, async tx => {
+      if ((await tx.get(ref)).data()?.status !== 'pending') throw new Error('تغيّرت حالة هذا الإذن، أعد فتح الصفحة');
+      tx.update(ref, { status:'rejected', rejectNote:note, rejectedBy:S.user.uid, rejectedByName:S.profile.name || '', rejectedAt:serverTimestamp() });
+    });
+    await go('incoming'); toast(`تم رفض الشحنة رقم ${t.no}`);
+    const s = await getDoc(ref); viewTransfer({ id:s.id, ...s.data() });
+  });
+}
+function returnModal(t){
+  const rows = t.lines.map((l, i) => ({ i, l, miss:missQty(t, l) })).filter(r => r.miss > 0);
+  openModal(`<h3>↩️ تأكيد رجوع الأصناف — إذن رقم <span class="mono">${esc(t.no)}</span></h3>
+    <p class="muted">اكتب الكمية التي رجعت إليك فعلياً من «${esc(t.toStoreName)}». تُضاف إلى رصيدك بالتشغيلة نفسها. ما لم يرجع يُسجَّل فاقداً أو تالفاً ولا يدخل الرصيد.</p>
+    <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">لم يُستلم</th><th class="num">رجع فعلياً</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td>${esc(r.l.itemName)}</td><td>${esc(r.l.batch || '—')}</td><td>${fmtExp(r.l.expiry)}</td><td class="num"><b>${r.miss}</b></td><td class="num"><input type="number" min="0" max="${r.miss}" class="inp" style="width:90px;text-align:center" data-bq="${r.i}" value="${r.miss}"></td></tr>`).join('')}
+    </tbody></table></div>
+    <label style="margin-top:10px">ملاحظات (إلزامية إذا لم ترجع الكمية كاملة)<textarea id="bkNote" rows="2"></textarea></label>
+    <div class="row-end"><button class="btn ghost" id="bkCancel">إلغاء</button><button class="btn" id="bkOk">✔ تأكيد الرجوع</button></div>`);
+  $('#bkCancel').onclick = closeModal;
+  $('#bkOk').onclick = e => busy(e.target, async () => {
+    const q = {}, note = $('#bkNote').value.trim(), ref = doc(db, 'transfers', t.id);
+    for (const r of rows){
+      const v = $(`[data-bq="${r.i}"]`).value; q[r.i] = Number(v);
+      if (v === '' || !Number.isInteger(q[r.i]) || q[r.i] < 0 || q[r.i] > r.miss) return toast(`كمية غير صحيحة: «${r.l.itemName}» (من 0 إلى ${r.miss})`, 'err');
+    }
+    const total = rows.reduce((s, r) => s + q[r.i], 0), lost = rows.reduce((s, r) => s + r.miss, 0) - total;
+    if (lost && !note) return toast('اكتب في الملاحظات سبب عدم رجوع الكمية كاملة', 'err');
+    if (!await ask(`إضافة ${total} وحدة إلى رصيد «${t.fromStoreName}»؟${lost ? `\nلم ترجع ${lost} وحدة، وستُسجَّل فاقداً أو تالفاً.` : ''}\nلا يمكن تعديل الإذن بعد ذلك.`)) return;
+    await runTransaction(db, async tx => {
+      const d = (await tx.get(ref)).data();
+      if (!d || d.status !== t.status || d.returnedAt || num(d.editCount) !== num(t.editCount)) throw new Error('تغيّرت حالة هذا الإذن، أعد فتح الصفحة');
+      const map = new Map(), by = { storeId:d.fromStoreId };
+      for (const r of rows) if (q[r.i]) lotChange(map, { ...by, itemId:r.l.itemId, itemName:r.l.itemName, unit:r.l.unit, batch:r.l.batch, expiry:r.l.expiry, delta:q[r.i] });
+      const cur = await readLots(tx, map);
+      writeLots(tx, map, cur);
+      tx.update(ref, { ...(d.status === 'rejected' ? { status:'returned' } : {}), lines:d.lines.map((l, i) => i in q ? { ...l, returnedQty:q[i] } : l),
+        returnedBy:S.user.uid, returnedByName:S.profile.name || '', returnedAt:serverTimestamp(), returnNote:note });
+      for (const r of rows) if (q[r.i]) addMove(tx, { ...by, type:'return_in', storeName:d.fromStoreName, toStoreId:d.toStoreId, toStoreName:d.toStoreName, itemId:r.l.itemId, itemName:r.l.itemName, batch:r.l.batch || '', expiry:r.l.expiry || '', qty:q[r.i], refNo:d.no, note:note || d.rejectNote || d.receiveNote || '' });
+    });
+    if (['incoming','transfers'].includes(S.page)) await go(S.page); else closeModal();
+    toast(`رجعت ${total} وحدة إلى رصيد المخزن`);
+    const s = await getDoc(ref); viewTransfer({ id:s.id, ...s.data() });
+  });
 }
 function openReceive(t, st){
   const lines = t.lines.map(l => ({ ...l, rq:l.qty, ok:false }));
@@ -1382,7 +1445,7 @@ function openReceive(t, st){
     ${scanBoxHTML('iScan')}
     <div id="iProg"></div><div id="iLines"></div>
     <label style="margin-top:10px">ملاحظات الاستلام<textarea id="iNote" rows="2" placeholder="مثال: عبوتان تالفتان"></textarea></label>
-    <div class="row-end"><button class="btn ghost" id="iBack">رجوع</button><button class="btn" id="iConfirm">✔ تأكيد الاستلام</button></div></div>`;
+    <div class="row-end"><button class="btn ghost" id="iBack">رجوع</button><button class="btn danger" id="iReject">🚫 رفض الشحنة</button><button class="btn" id="iConfirm">✔ تأكيد الاستلام</button></div></div>`;
   const draw = () => {
     const okN = lines.filter(l => l.ok).length;
     $('#iProg').innerHTML = `<div>تم تأكيد <b>${okN}</b> من <b>${lines.length}</b> بند</div><div class="progress"><div style="width:${okN / lines.length * 100}%"></div></div>`;
@@ -1402,6 +1465,7 @@ function openReceive(t, st){
     if (c){ lines[+c.dataset.ok].ok = c.checked; draw(); }
   });
   $('#iBack').onclick = () => go('incoming');
+  $('#iReject').onclick = () => rejectModal(t);
   bindScan('iScan', async raw => {
     const p = parseScan(raw); if (!p.key) return;
     const itemId = await itemIdFromKey(p.key);
@@ -1420,8 +1484,9 @@ function openReceive(t, st){
   $('#iConfirm').onclick = e => busy(e.target, async () => {
     const pend = lines.filter(l => !l.ok).length;
     if (pend) return toast(`يوجد ${pend} بند لم يتم تأكيده بعد`, 'err');
+    if (lines.every(l => !l.rq)) return toast('لم تستلم أي كمية. استخدم زر «رفض الشحنة»', 'err');
     const diff = lines.filter(l => l.rq !== l.qty);
-    if (!await ask(diff.length ? `يوجد ${diff.length} بند بكمية مختلفة عن المرسلة. تأكيد الاستلام مع تسجيل الفروقات؟` : 'تأكيد استلام جميع الأصناف؟')) return;
+    if (!await ask(diff.length ? `يوجد ${diff.length} بند بكمية مختلفة عن المرسلة. تأكيد الاستلام مع تسجيل الفروقات؟\nالكمية الناقصة تعود إلى المرسِل بعد أن يؤكد رجوعها.` : 'تأكيد استلام جميع الأصناف؟')) return;
     const note = $('#iNote').value.trim();
     await runTransaction(db, async tx => {
       const tRef = doc(db, 'transfers', t.id);
@@ -1685,9 +1750,11 @@ function viewTransfer(t){
   openModal(`<h3>إذن صرف رقم <span class="mono">${esc(t.no)}</span> <span class="badge ${st[1]}">${st[0]}</span></h3>
     <p class="muted">من ${esc(t.fromStoreName)} إلى ${esc(permitTo(t))}<br>الإنشاء: ${fmtTs(t.createdAt)} — ${esc(t.createdByName || '')}
     ${t.receivedAt ? `<br>الاستلام: ${fmtTs(t.receivedAt)} — ${esc(t.receivedByName || '')}` : ''}</p>
+    ${t.rejectedAt ? `<p style="background:#fef2f2;border-radius:8px;padding:8px">🚫 رُفضت الشحنة: ${fmtTs(t.rejectedAt)} — ${esc(t.rejectedByName || '')}<br><b>سبب الرفض:</b> ${esc(t.rejectNote || '')}</p>` : ''}
+    ${t.returnedAt ? `<p style="background:#f0f9ff;border-radius:8px;padding:8px">↩️ أُكّد رجوع الأصناف: ${fmtTs(t.returnedAt)} — ${esc(t.returnedByName || '')}${t.returnNote ? `<br><b>ملاحظات:</b> ${esc(t.returnNote)}` : ''}</p>` : ''}
     ${t.external ? `<p style="background:#f0f9ff;border-radius:8px;padding:8px">${extInfo(t.external)}</p>` : ''}
-    <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">المرسل</th><th class="num">المستلم</th></tr></thead><tbody>
-    ${(t.lines || []).map(l => `<tr class="${l.receivedQty != null && l.receivedQty !== l.qty ? 'row-diff' : ''}"><td>${esc(l.itemName)}</td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td><td class="num">${l.qty}</td><td class="num">${l.receivedQty ?? '—'}</td></tr>`).join('')}
+    <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">المرسل</th><th class="num">المستلم</th>${t.returnedAt ? '<th class="num">رجع للمرسِل</th>' : ''}</tr></thead><tbody>
+    ${(t.lines || []).map(l => `<tr class="${l.receivedQty != null && l.receivedQty !== l.qty ? 'row-diff' : ''}"><td>${esc(l.itemName)}</td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td><td class="num">${l.qty}</td><td class="num">${l.receivedQty ?? '—'}</td>${t.returnedAt ? `<td class="num">${l.returnedQty ?? '—'}</td>` : ''}</tr>`).join('')}
     </tbody></table></div>
     ${t.note ? `<p><b>ملاحظات الصرف:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
     ${t.editedAt ? `<p style="background:#fffbeb;border-radius:8px;padding:8px">✏️ عُدّل ${num(t.editCount) || 1} مرة — آخر تعديل: ${fmtTs(t.editedAt)} بواسطة ${esc(t.editedByName || '')}<br><b>السبب:</b> ${esc(t.editNote || '')}</p>` : ''}
@@ -1695,9 +1762,9 @@ function viewTransfer(t){
     <div class="sig-grid">${Object.entries(sigSlots(t)).map(([k,label]) => { const s = (t.signatures || {})[k]; return `<div class="sig-box"><div class="muted">${label}</div>
       ${s ? `${sigImg(s.img)}<div><b>${esc(s.name)}</b><br><small class="muted">${fmtTs(s.at)}</small></div>`
           : canSign(t, k) ? `<button class="btn sm" data-sign="${k}" style="margin-top:20px">✍️ توقيع</button>` : `<div class="muted" style="margin-top:20px">${t.external && k === 'receiver' ? 'يوقّع على النسخة المطبوعة' : 'لم يُوقّع بعد'}</div>`}</div>`; }).join('')}</div>
-    <div class="row-end"><button class="btn ghost" id="vClose">إغلاق</button>${role() === 'admin' ? '<button class="btn ghost" id="vEdit">✏️ تعديل الإذن</button>' : ''}<button class="btn" id="vPrint">🖨️ طباعة</button></div>`);
-  $('#vClose').onclick = closeModal;
+    <div class="row-end"><button class="btn ghost" id="vClose">إغلاق</button>${role() === 'admin' && !t.returnedAt ? '<button class="btn ghost" id="vEdit">✏️ تعديل الإذن</button>' : ''}${canReturn(t) ? '<button class="btn" id="vBack">↩️ تأكيد الرجوع</button>' : ''}<button class="btn" id="vPrint">🖨️ طباعة</button></div>`);  $('#vClose').onclick = closeModal;
   $('#vEdit')?.addEventListener('click', () => editTransfer(t));
+  $('#vBack')?.addEventListener('click', () => returnModal(t));
   $('#vPrint').onclick = () => printTransfer(t);
   $$('[data-sign]', $('#modalBody')).forEach(b => b.onclick = () => busy(b, async () => { if (await signTransfer(t, b.dataset.sign)) viewTransfer(t); }));
 }
@@ -1710,8 +1777,8 @@ function editTransfer(t){
   const lid = l => lotId(from, l.itemId, l.batch, l.expiry);
   openModal(`<h3>✏️ تعديل إذن الصرف رقم <span class="mono">${esc(t.no)}</span></h3>
     <p class="muted">من ${esc(t.fromStoreName)} إلى ${esc(t.toStoreName)}</p>
-    ${t.status !== 'pending' && !t.external ? '<p style="background:#fffbeb;border-radius:8px;padding:8px">⚠️ هذا الإذن مستلم. بعد الحفظ تُسحب الكميات المستلمة من المخزن الفرعي، ويعود الإذن «قيد التسليم» ليُعاد تأكيده.</p>' : ''}
-    <div id="etLines"></div>
+    ${t.status === 'rejected' ? '<p style="background:#fef2f2;border-radius:8px;padding:8px">🚫 هذه الشحنة مرفوضة. بعد الحفظ تعود «قيد التسليم» بالرقم نفسه.</p>' : ''}
+    ${t.status !== 'pending' && t.status !== 'rejected' && !t.external ? '<p style="background:#fffbeb;border-radius:8px;padding:8px">⚠️ هذا الإذن مستلم. بعد الحفظ تُسحب الكميات المستلمة من المخزن الفرعي، ويعود الإذن «قيد التسليم» ليُعاد تأكيده.</p>' : ''}    <div id="etLines"></div>
     <h4 style="margin:12px 0 6px">➕ إضافة صنف</h4>
     ${scanBoxHTML('etScan', 'امسح باركود الصنف...')}
     <input id="etFind" class="inp" list="etItems" placeholder="أو اكتب اسم الصنف واختره من القائمة...">
@@ -1769,6 +1836,7 @@ function editTransfer(t){
     await runTransaction(db, async tx => {
       const s = await tx.get(ref); if (!s.exists()) throw new Error('الإذن غير موجود');
       const d0 = s.data(), map = new Map();
+      if (d0.returnedAt) throw new Error('أُكّد رجوع أصناف هذا الإذن، فلا يمكن تعديله. أنشئ إذناً جديداً');
       for (const l of d0.lines || []) lotChange(map, { storeId:from, itemId:l.itemId, itemName:l.itemName, unit:l.unit, batch:l.batch, expiry:l.expiry, delta:num(l.qty) });
       for (const l of lines) lotChange(map, { storeId:from, itemId:l.itemId, itemName:l.itemName, unit:l.unit, batch:l.batch, expiry:l.expiry, delta:-l.qty });
       if (d0.status !== 'pending') for (const l of d0.lines || []) if (num(l.receivedQty) > 0)
@@ -1783,7 +1851,7 @@ function editTransfer(t){
       }
       tx.update(ref, {
         status:t.external ? 'external' : 'pending', lines:lines.map(l => ({ ...l, receivedQty:null })), signatures:{},
-        receivedBy:null, receivedByName:null, receivedAt:null, receiveNote:'',
+        receivedBy:null, receivedByName:null, receivedAt:null, receiveNote:'', rejectedBy:null, rejectedByName:null, rejectedAt:null, rejectNote:'',
         editNote:note, editedBy:S.user.uid, editedByName:S.profile.name || '', editedAt:serverTimestamp(), editCount:num(d0.editCount) + 1
       });
     });
@@ -1801,7 +1869,7 @@ function sigImg(url, cls=''){
 function canSign(t, slot){
   if ((t.signatures || {})[slot]) return false;
   if (slot === 'sender') return ['admin','central','sub'].includes(role()) && myStoreId() === t.fromStoreId;
-  if (slot === 'receiver') return ['admin','central','sub'].includes(role()) && myStoreId() === t.toStoreId && t.status !== 'pending';
+  if (slot === 'receiver') return ['admin','central','sub'].includes(role()) && myStoreId() === t.toStoreId && ['received','received_diff'].includes(t.status);
   if (slot === 'approver') return ['head','admin'].includes(role());
   return false;
 }
@@ -1881,9 +1949,9 @@ function signatureModal(firstTime){
   });
 }
 function printTransfer(t){
-  const rows = (t.lines || []).map((l,i) => {
-    const d = l.receivedQty != null && l.receivedQty !== l.qty ? `نقص ${l.qty - l.receivedQty}` : '';
-    return `<tr><td>${i+1}</td><td style="text-align:right">${esc(l.itemName)}</td><td>${esc(l.unit || '')}</td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td><td><b>${l.qty}</b></td><td>${d}</td></tr>`;
+const rows = (t.lines || []).map((l,i) => {
+const d = l.receivedQty != null && l.receivedQty !== l.qty ? `نقص ${l.qty - l.receivedQty}` : '', bk = l.returnedQty != null ? `رجع ${l.returnedQty}` : '';
+    return `<tr><td>${i+1}</td><td style="text-align:right">${esc(l.itemName)}</td><td>${esc(l.unit || '')}</td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td><td><b>${l.qty}</b></td><td>${[d, bk].filter(Boolean).join(' — ')}</td></tr>`;
   }).join('');
   const st = STATUS[t.status] || [t.status];
   /* الترويسة (thead) والتوقيعات (tfoot) تتكرر في كل صفحة مطبوعة */
@@ -1901,6 +1969,7 @@ function printTransfer(t){
     <table class="pr-tbl"><thead><tr><th>م</th><th>الصنف</th><th>الوحدة</th><th>رقم التشغيلة</th><th>تاريخ الانتهاء</th><th>الكمية المصروفة</th><th>ملاحظات</th></tr></thead><tbody>${rows}</tbody></table>
     ${t.external?.purpose ? `<p><b>الغرض من الصرف:</b> ${esc(t.external.purpose)}</p>` : ''}
     ${t.note ? `<p><b>ملاحظات الصرف:</b> ${esc(t.note)}</p>` : ''}${t.receiveNote ? `<p><b>ملاحظات الاستلام:</b> ${esc(t.receiveNote)}</p>` : ''}
+    ${t.rejectedAt ? `<p><b>رُفضت الشحنة:</b> ${fmtTs(t.rejectedAt)} — ${esc(t.rejectedByName || '')} — <b>السبب:</b> ${esc(t.rejectNote || '')}</p>` : ''}${t.returnedAt ? `<p><b>أُكّد رجوع الأصناف:</b> ${fmtTs(t.returnedAt)} — ${esc(t.returnedByName || '')}${t.returnNote ? ' — ' + esc(t.returnNote) : ''}</p>` : ''}
     </td></tr></tbody></table>`;
   Promise.all($$('#printArea img').map(i => i.decode().catch(() => {}))).then(() => setTimeout(() => window.print(), 100));
 }
@@ -1908,7 +1977,7 @@ function printTransfer(t){
 async function pageOutLog(){
   const isSub = role() === 'sub';
   if (isSub && !requireStore('sub')) return;
-  const TYPES = { transfer_out:'صرف لمخزن فرعي', return_out:'استرجاع للمخزن المركزي', external_out:'صرف داخلي — جهة أخرى', transfer_edit:'تعديل إذن صرف', consume:'صرف داخلي' };
+  const TYPES = { transfer_out:'صرف لمخزن فرعي', return_out:'استرجاع للمخزن المركزي', external_out:'صرف داخلي — جهة أخرى', transfer_edit:'تعديل إذن صرف', return_in:'رجوع شحنة إلى المخزن', consume:'صرف داخلي' };
   const def = isSub ? myStoreId() : 'ALL';
   const opts = (isSub ? [S.storesById[myStoreId()]] : S.stores).map(s => `<option value="${s.id}" ${s.id === def ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
   $('#main').innerHTML = `<div class="card"><h2>📋 سجل الصرف</h2>
@@ -1943,7 +2012,7 @@ async function pageOutLog(){
       const g = {};
       for (const m of view){
         const r = g[m.itemId] ||= { name:S.itemsById[m.itemId]?.name || m.itemName, unit:S.itemsById[m.itemId]?.unit || '', qty:0, n:0 };
-        r.qty += Math.abs(num(m.qty)); r.n++;
+        r.qty -= num(m.qty); r.n++;
       }
       sumRows = Object.values(g).sort((a,b) => b.qty - a.qty);
       $('#xlBody').innerHTML = head + `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>الصنف</th><th>الوحدة</th><th class="num">إجمالي المصروف</th><th class="num">عدد العمليات</th></tr></thead><tbody>
@@ -1951,7 +2020,7 @@ async function pageOutLog(){
         </tbody></table></div>`;
     } else {
       $('#xlBody').innerHTML = head + `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>من مخزن</th><th>النوع</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>الجهة / المرجع</th><th>الغرض / الملاحظات</th><th>بواسطة</th></tr></thead><tbody>
-        ${view.map(m => `<tr><td>${fmtTs(m.at)}</td><td>${esc(m.storeName || storeName(m.storeId))}</td><td><span class="badge ${m.type === 'consume' ? 'warn' : 'info'}">${TYPES[m.type]}</span></td><td>${esc(m.itemName)}</td><td class="num"><b>${Math.abs(num(m.qty))}</b></td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(dest(m))}</td>${noteCell(noteOf(m))}<td>${esc(m.byName || '')}</td></tr>`).join('')}
+        ${view.map(m => `<tr><td>${fmtTs(m.at)}</td><td>${esc(m.storeName || storeName(m.storeId))}</td><td><span class="badge ${m.type === 'consume' ? 'warn' : 'info'}">${TYPES[m.type]}</span></td><td>${esc(m.itemName)}</td><td class="num"><b>${-num(m.qty)}</b></td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(dest(m))}</td>${noteCell(noteOf(m))}<td>${esc(m.byName || '')}</td></tr>`).join('')}
         </tbody></table></div>`;
     }
   };
@@ -1978,7 +2047,7 @@ async function pageOutLog(){
       downloadExcel(`سجل-الصرف-مجمع-${date}.xlsx`, rows, 'الصرف المجمع');
     } else {
       const rows = [['التاريخ','من مخزن','النوع','الصنف','الكمية','التشغيلة','الانتهاء','الجهة / المرجع','الغرض / الملاحظات','بواسطة']];
-      view.forEach(m => rows.push([fmtTs(m.at), m.storeName || storeName(m.storeId), TYPES[m.type], m.itemName, Math.abs(num(m.qty)), m.batch, fmtExp(m.expiry), dest(m), noteOf(m), m.byName]));
+      view.forEach(m => rows.push([fmtTs(m.at), m.storeName || storeName(m.storeId), TYPES[m.type], m.itemName, -num(m.qty), m.batch, fmtExp(m.expiry), dest(m), noteOf(m), m.byName]));
       downloadExcel(`سجل-الصرف-${date}.xlsx`, rows, 'سجل الصرف');
     }
   };
