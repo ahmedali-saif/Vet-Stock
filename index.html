@@ -756,6 +756,7 @@ const PAGES = [
   { id:'incoming',  t:'📦 الشحنات الواردة',         roles:['admin','central','sub'],                   fn:() => pageIncoming() },
   { id:'consume',   t:'📤 الصرف والاسترجاع',             roles:['sub'],                   fn:() => pageConsume() },
   { id:'transfers', t:'🧾 أذونات الصرف',           roles:['admin','central','sub','head'], fn:() => pageTransfers() },
+  { id:'inlog',     t:'📒 سجل الاستلام',           roles:['sub'],                   fn:() => pageRecvLog() },
   { id:'outlog',    t:'📋 سجل الصرف',             roles:['admin','central','sub','head'], fn:() => pageOutLog() },
   { id:'stock',     t:'📊 الأرصدة',               roles:['admin','central','sub','head'], fn:() => pageStock() },
   { id:'items',     t:'🏷️ الأصناف والباركود',      roles:['admin','central'],       fn:() => pageItems() },
@@ -1159,11 +1160,21 @@ async function pageReceive(){
 }
 /* ---------- 1-ب) سجل الاستلام من المورد (دائم) ---------- */
 async function pageRecvLog(){
-  const st = role() === 'head' ? S.stores.find(s => s.type === 'central') : requireStore('central');
+  const isSub = role() === 'sub', refL = isSub ? 'المصدر / رقم الإذن' : 'المورد/المستند';
+  const st = role() === 'head' ? S.stores.find(s => s.type === 'central') : requireStore(isSub ? 'sub' : 'central');
   if (!st){ if (role() === 'head') $('#main').innerHTML = '<div class="card center"><h3>لا يوجد مخزن مركزي</h3></div>'; return; }
-  const snap = await getDocs(query(collection(db, 'movements'), where('storeId', '==', st.id), where('type', '==', 'receive_supplier')));
-  const all = snap.docs.map(d => ({ id:d.id, ...d.data() })).sort((a,b) => tsMs(b.at) - tsMs(a.at));
-  $('#main').innerHTML = `<div class="card"><h2>📒 سجل الاستلام من المورد — ${esc(st.name)}</h2>
+  const mv = collection(db, 'movements'), byStore = where('storeId', '==', st.id);
+  const [snap, trs] = await Promise.all([
+    getDocs(isSub ? query(mv, byStore) : query(mv, byStore, where('type', '==', 'receive_supplier'))),
+    isSub ? getDocs(query(collection(db, 'transfers'), where('toStoreId', '==', st.id))) : null]);
+  let all = snap.docs.map(d => ({ id:d.id, ...d.data() })).sort((a,b) => tsMs(b.at) - tsMs(a.at));
+  if (isSub){   // المخزن الفرعي: الشحنات المستلمة، وما سُحب منها بعد تعديل الإذن، والرصيد الافتتاحي
+    const trByNo = Object.fromEntries(trs.docs.map(d => [d.data().no, d.data()]));
+    all = all.filter(m => ['transfer_in','transfer_in_reverse','opening'].includes(m.type)).map(m => m.type === 'opening' ? m : { ...m,
+      refNo:`${storeName(m.fromStoreId)} — إذن ${m.refNo}${m.type === 'transfer_in_reverse' ? ' (سُحبت بعد تعديل الإذن)' : ''}`,
+      note:m.note || trNotes(trByNo[m.refNo]) });
+  }
+  $('#main').innerHTML = `<div class="card"><h2>📒 سجل الاستلام${isSub ? '' : ' من المورد'} — ${esc(st.name)}</h2>
     <div class="grid">
       <label>من تاريخ<input id="rlFrom" type="date" required class="inp df" placeholder="يوم / شهر / سنة"></label>
       <label>إلى تاريخ<div class="row" style="flex-wrap:nowrap;margin-top:4px"><input id="rlTo" type="date" required class="inp df" placeholder="يوم / شهر / سنة" style="margin-top:0;flex:1;min-width:0"><button class="btn sm ghost date-clr" id="rlClr" title="مسح التاريخين">✕</button></div></label>
@@ -1187,7 +1198,7 @@ async function pageRecvLog(){
     });
     const total = view.reduce((s,m) => s + num(m.qty), 0);
     $('#rlBody').innerHTML = view.length ? `<p class="muted">عدد العمليات: ${view.length} — إجمالي الوحدات: ${total}</p>
-      <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>المورد/المستند</th><th>ملاحظات</th><th>بواسطة</th>${isAdmin() ? '<th></th>' : ''}</tr></thead><tbody>
+      <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>${refL}</th><th>ملاحظات</th><th>بواسطة</th>${isAdmin() ? '<th></th>' : ''}</tr></thead><tbody>
       ${view.map(m => `<tr class="${m.void ? 'row-bad' : ''}"><td>${fmtTs(m.at)}</td><td>${esc(nameOf(m))} <small class="muted">${esc(unitOf(m))}</small></td><td class="num">${num(m.qty)}</td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(m.refNo || '')}</td>${noteCell(moveNotes(m))}<td>${esc(m.byName || '')}</td>${isAdmin() ? `<td>${m.void || off.has(m.id) ? '' : `<button class="btn sm ghost" data-rme="${m.id}">✏️ تعديل</button>`}</td>` : ''}</tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">لا توجد عمليات استلام مطابقة</p>';
   };
@@ -1200,7 +1211,7 @@ async function pageRecvLog(){
   $('#rlClr').onclick = e => { e.preventDefault(); ['#rlFrom','#rlTo'].forEach(s => { $(s).value = ''; }); draw(); };
   $('#rlCsv').onclick = () => {
     if (!view.length) return toast('لا توجد بيانات للتصدير', 'err');
-    const rows = [['التاريخ','الصنف','الوحدة','الكمية','التشغيلة','الانتهاء','المورد/المستند','ملاحظات','بواسطة']];
+     const rows = [['التاريخ','الصنف','الوحدة','الكمية','التشغيلة','الانتهاء',refL,'ملاحظات','بواسطة']];
     view.forEach(m => rows.push([fmtTs(m.at), nameOf(m), unitOf(m), num(m.qty), m.batch, fmtExp(m.expiry), m.refNo, moveNotes(m), m.byName]));
     downloadExcel(`سجل-الاستلام-${new Date().toISOString().slice(0,10)}.xlsx`, rows, 'سجل الاستلام');
   };
