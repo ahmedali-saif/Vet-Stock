@@ -197,6 +197,7 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
     <div class="who"><b id="uName"></b><small id="uStore"></small><button class="btn sm ghost-w" id="syncSt" style="min-width:130px" hidden></button><button class="btn sm ghost-w" id="btnInst" hidden>⬇️ تثبيت البرنامج</button><button class="btn sm ghost-w" id="btnPush" style="background:#b45309" hidden></button><button class="btn sm ghost-w" id="btnBell" hidden>🔔 الإشعارات</button><button class="btn sm ghost-w" id="btnSig">✍️ توقيعي</button><button class="btn sm ghost-w" id="btnOut">خروج</button></div>
   </header>
   <nav id="nav"></nav>
+  <div id="expWarn" style="max-width:1150px;margin:0 auto;padding:14px 14px 0" hidden></div>
   <main id="main"></main>
 </div>
 
@@ -648,6 +649,7 @@ async function readLots(tx, map){
   return cur;
 }
 function writeLots(tx, map, cur){
+  clearTimeout(EXP.t); EXP.t = setTimeout(expWarn, 4000);   // تحديث شريط الصلاحية بعد أي تغيير في الأرصدة
   for (const c of map.values()){
     if (cur[c.id] + c.delta < 0) throw new Error(`الكمية غير كافية: «${c.itemName}» تشغيلة ${c.batch || '—'} (المتوفر ${cur[c.id]})`);
   }
@@ -772,9 +774,40 @@ function buildNav(){
   $('#nav').onclick = e => { const b = e.target.closest('[data-page]'); if (b) go(b.dataset.page); };
   return go(allowed[0]?.id);
 }
+  /* ---------- شريط تحذير الصلاحية: المدير ورئيس القسم لكل المخازن، وأمين المخزن لمخزنه ---------- */
+const EXP = { at:0, uid:'', bad:[], near:[] };
+async function expWarn(){
+  const box = $('#expWarn'), uid = S.user?.uid, all = ['admin','head'].includes(role());
+  if (EXP.uid !== uid) box.hidden = true;
+  if (!uid || (!all && !myStoreId())) return;
+  EXP.uid = uid; EXP.at = Date.now();
+  try {
+    const lots = all ? (await getDocs(collection(db, 'lots'))).docs.map(d => d.data()) : await getLots(myStoreId());
+    if (S.user?.uid !== uid) return;
+    const list = lots.filter(l => num(l.qty) > 0 && l.expiry).map(l => ({ ...l, d:daysTo(l.expiry) })).sort((a,b) => a.d - b.d);
+    EXP.bad = list.filter(l => l.d < 0); EXP.near = list.filter(l => l.d >= 0 && l.d <= NEAR_EXPIRY_DAYS);
+  } catch(e){ console.error('expiry', e); EXP.at = 0; return; }
+  const bar = (k, bg, c, t) => `<div style="background:${bg};color:${c};border:1px solid;border-radius:10px;padding:8px 12px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px"><b>${t}</b><button class="btn sm" data-exp="${k}" style="background:${c};flex-shrink:0">عرض</button></div>`;
+  const n = EXP.near[0];
+  box.innerHTML = (EXP.bad.length ? bar('bad', '#fee2e2', '#b91c1c', `⛔ أصناف منتهية الصلاحية: ${EXP.bad.length}`) : '')
+    + (n ? bar('near', '#fef3c7', '#b45309', `⚠️ أصناف تنتهي خلال ${NEAR_EXPIRY_DAYS} يوماً: ${EXP.near.length} — أقربها: <bdi>${esc(S.itemsById[n.itemId]?.name || n.itemName)}</bdi> (${n.d ? 'باقي ' + n.d + ' يوم' : 'ينتهي اليوم'})`) : '');
+  box.hidden = !box.innerHTML;
+}
+$('#expWarn').onclick = e => {
+  const b = e.target.closest('[data-exp]'); if (!b) return;
+  const bad = b.dataset.exp === 'bad', rows = bad ? EXP.bad : EXP.near, all = ['admin','head'].includes(role());
+  const act = bad && role() !== 'head' && rows.some(l => l.storeId === myStoreId());
+  openModal(`<h3>${bad ? '⛔ أصناف منتهية الصلاحية' : `⚠️ أصناف تنتهي خلال ${NEAR_EXPIRY_DAYS} يوماً`} (${rows.length})</h3>
+    <div class="tbl-wrap" style="max-height:60vh;overflow:auto"><table class="tbl sm"><thead><tr><th>الصنف</th>${all ? '<th>المخزن</th>' : ''}<th>التشغيلة</th><th>الانتهاء</th><th class="num">الكمية</th></tr></thead><tbody>
+    ${rows.map(l => `<tr><td><b>${esc(S.itemsById[l.itemId]?.name || l.itemName)}</b> <small class="muted">${esc(l.unit || '')}</small></td>${all ? `<td>${esc(storeName(l.storeId))}</td>` : ''}<td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)} ${expBadge(l.expiry)}</td><td class="num"><b>${num(l.qty)}</b></td></tr>`).join('')}</tbody></table></div>
+    <div class="row-end"><button class="btn ghost" id="ewClose">إغلاق</button>${act ? '<button class="btn danger" id="ewGo">🗑️ إتلاف أو استرجاع</button>' : ''}</div>`);
+  $('#ewClose').onclick = closeModal;
+  if (act) $('#ewGo').onclick = () => go('expired');
+};
 async function go(id){
   const p = PAGES.find(x => x.id === id); if (!p) return;
   S.page = id; S.redraw = null;
+  if (EXP.uid !== S.user?.uid || Date.now() - EXP.at > 36e5) expWarn();
   $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === id));
   await closeCamera(); closeModal();
   $('#main').innerHTML = '<div class="loading">جارٍ التحميل...</div>';
