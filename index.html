@@ -194,7 +194,7 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
 <div id="appView" hidden>
   <header class="top">
     <div class="brand">💊 نظام المخازن البيطرية</div>
-    <div class="who"><b id="uName"></b><small id="uStore"></small><button class="btn sm ghost-w" id="syncSt" style="min-width:130px" hidden></button><button class="btn sm ghost-w" id="btnInst" hidden>⬇️ تثبيت البرنامج</button><button class="btn sm ghost-w" id="btnPush" style="background:#b45309" hidden></button><button class="btn sm ghost-w" id="btnSig">✍️ توقيعي</button><button class="btn sm ghost-w" id="btnOut">خروج</button></div>
+    <div class="who"><b id="uName"></b><small id="uStore"></small><button class="btn sm ghost-w" id="syncSt" style="min-width:130px" hidden></button><button class="btn sm ghost-w" id="btnInst" hidden>⬇️ تثبيت البرنامج</button><button class="btn sm ghost-w" id="btnPush" style="background:#b45309" hidden></button><button class="btn sm ghost-w" id="btnBell" hidden>🔔 الإشعارات</button><button class="btn sm ghost-w" id="btnSig">✍️ توقيعي</button><button class="btn sm ghost-w" id="btnOut">خروج</button></div>
   </header>
   <nav id="nav"></nav>
   <main id="main"></main>
@@ -2711,6 +2711,46 @@ $('#btnPush').onclick = async e => {
 };
 /* الضغط على الإشعار والبرنامج مفتوح: ينتقل أمين المخزن الفرعي إلى الشحنات، ما لم يكن في منتصف استلام */
 navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.open === 'incoming' && role() === 'head') go('approve'); else if (e.data?.open === 'incoming' && ['sub','central','admin'].includes(role()) && !$('#iLines')) go('incoming'); });
+/* ---------- مركز الإشعارات: يحفظها المُرسِل في inbox لكل مستخدم ---------- */
+let bellStop = null, bellRows = [], bellLim = 100, bellErr = '';
+const bellCol = () => collection(db, 'inbox', S.user.uid, 'items');
+function bellOff(){ bellStop?.(); bellStop = null; bellRows = []; bellLim = 100; bellErr = ''; $('#btnBell').hidden = true; }
+function bellOn(){
+  bellStop?.(); $('#btnBell').hidden = false; drawBell();
+  bellStop = onSnapshot(query(bellCol(), orderBy('at', 'desc'), limit(bellLim)),
+    s => { bellErr = ''; bellRows = s.docs.map(d => ({ id:d.id, ...d.data() })); drawBell(); },
+    e => { console.error('inbox', e); bellErr = errMsg(e); drawBell(); });
+}
+function drawBell(){
+  const n = bellRows.filter(r => !r.read).length, b = $('#btnBell');
+  b.textContent = n ? `🔔 الإشعارات (${n > 99 ? '99+' : n})` : '🔔 الإشعارات'; b.style.background = n ? '#b91c1c' : '';
+  if (!$('#blList')) return;
+  $('#blAll').disabled = !n; $('#blMore').hidden = bellRows.length < bellLim;
+  $('#blList').innerHTML = (bellErr ? `<p class="badge bad">تعذر تحميل الإشعارات: ${esc(bellErr)}</p>` : '') + (bellRows.map(r => `<button class="pick" data-bl="${esc(r.id)}" style="flex-shrink:0;${r.read ? '' : 'background:#ecfdf5;border-color:#34d399'}">
+    <b>${r.read ? '' : '🟢 '}${esc(r.title)}</b><div style="white-space:pre-line">${esc(r.body)}</div><small class="muted">${fmtTs(r.at)}${r.tr ? ' — اضغط لعرض الإذن' : ''}</small></button>`).join('') || (bellErr ? '' : '<p class="muted">لا توجد إشعارات بعد</p>'));
+}
+async function bellRead(rows){
+  for (let i = 0; i < rows.length; i += 400){
+    const b = writeBatch(db); rows.slice(i, i + 400).forEach(r => b.update(doc(bellCol(), r.id), { read:true })); await b.commit();
+  }
+}
+$('#btnBell').onclick = () => {
+  openModal(`<h3>🔔 مركز الإشعارات</h3><div id="blList" class="pick-list" style="max-height:60vh"></div>
+    <div class="row-end"><button class="btn ghost" id="blMore">⬇ إشعارات أقدم</button><button class="btn ghost" id="blAll">✔ تعليم الكل كمقروء</button><button class="btn" id="blClose">إغلاق</button></div>`);
+  drawBell();
+  $('#blClose').onclick = closeModal;
+  $('#blMore').onclick = () => { bellLim += 100; bellOn(); };
+  $('#blAll').onclick = e => busy(e.target, () => bellRead(bellRows.filter(r => !r.read))).then(drawBell);
+  $('#blList').onclick = async e => {
+    const b = e.target.closest('[data-bl]'), r = b && bellRows.find(x => x.id === b.dataset.bl); if (!r) return;
+    try {
+      if (!r.read) await bellRead([r]);
+      if (!r.tr) return;
+      const s = await getDoc(doc(db, 'transfers', r.tr));
+      if (s.exists()) viewTransfer({ id:s.id, ...s.data() }); else toast('هذا الإذن لم يعد موجوداً', 'err');
+    } catch(err){ toast(errMsg(err), 'err'); }
+  };
+};
 $('#btnSig').onclick = () => signatureModal(false);
 /* زر التثبيت: نافذة مباشرة في Chrome وEdge، وإرشاد في iPhone وiPad */
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -2724,7 +2764,7 @@ $('#btnInst').onclick = async () => {
   }
   window.instEvt = null; $('#btnInst').hidden = true; ev.prompt();
 };
-$('#btnOut').onclick = async () => { await Promise.race([Promise.all([pushDraft(), pushOff()]), new Promise(f => setTimeout(f, 2000))]); stopSync(); S.cart = []; S.recvCart = []; S.recvLog = []; S.consLog = []; signOut(auth); };
+$('#btnOut').onclick = async () => { await Promise.race([Promise.all([pushDraft(), pushOff()]), new Promise(f => setTimeout(f, 2000))]); stopSync(); bellOff(); S.cart = []; S.recvCart = []; S.recvLog = []; S.consLog = []; signOut(auth); };
 
 onAuthStateChanged(auth, async u => {
   S.user = u;
@@ -2753,7 +2793,7 @@ onAuthStateChanged(auth, async u => {
     await Promise.all([loadStores(), loadItems()]);
     $('#uStore').textContent = (myStoreId() ? storeName(myStoreId()) + ' · ' : '') + (ROLE_LABEL[role()] || '');
     await buildNav();
-    pushInit();
+    pushInit(); bellOn();
     if (!S.profile.signature) signatureModal(true);
   } catch(e){
     console.error(e);
