@@ -183,7 +183,7 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
       <button class="tab active" data-tab="in">تسجيل الدخول</button>
       <button class="tab" data-tab="up">حساب جديد</button>
     </div>
-    <label id="lgNameWrap" hidden>الاسم الكامل<input id="lgName" class="inp"></label>
+   <label id="lgNameWrap" hidden>الاسم الكامل (ثلاث كلمات على الأقل)<input id="lgName" class="inp" placeholder="مثال: أحمد علي البادي"></label>
     <label>البريد الإلكتروني<input id="lgEmail" type="email" class="inp" dir="ltr" autocomplete="username"></label>
     <label>كلمة المرور<input id="lgPass" type="password" class="inp" dir="ltr" autocomplete="current-password"></label>
     <button id="lgBtn" class="btn wide">دخول</button>
@@ -215,7 +215,7 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, updateProfile, sendEmailVerification } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, getDoc, getDocFromServer, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where, orderBy, limit, runTransaction, serverTimestamp, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getMessaging, getToken } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js";
 
@@ -2116,7 +2116,9 @@ function signatureModal(firstTime){
   $('#sgSave').onclick = e => busy(e.target, async () => {
     if (!pending) return;
     if (pending.length > 300000) return toast('صورة التوقيع كبيرة جداً، جرّب صورة أوضح أو أصغر', 'err');
+       if (S.regSave) await S.regSave();
     await updateDoc(doc(db, 'users', S.user.uid), { signature:pending, signatureAt:serverTimestamp() });
+    if (S.regSave) return location.reload();   // اكتمل التسجيل
     S.profile.signature = pending; closeModal(); toast('تم حفظ توقيعك ✔');
   });
 }
@@ -2659,8 +2661,10 @@ $('#lgBtn').onclick = async () => {
   const btn = $('#lgBtn'); btn.disabled = true;
   try {
     if (lgMode === 'up'){
-      const name = $('#lgName').value.trim();
-      if (!name){ btn.disabled = false; return toast('اكتب الاسم الكامل', 'err'); }
+      const name = $('#lgName').value.replace(/\s+/g, ' ').trim(), words = name.split(' ').filter(w => !['بن','بنت','ابن'].includes(w));
+      const bad = words.length < 3 || !words.every(w => /^[\p{L}\p{M}'-]{2,}$/u.test(w)) ? 'اكتب الاسم من ثلاث كلمات على الأقل، حروفاً فقط. مثال: أحمد علي البادي'
+        : !/^[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/.test(email) ? 'البريد الإلكتروني غير صحيح. مثال: name@example.com' : '';
+      if (bad){ btn.disabled = false; return toast(bad, 'err'); }
       S.pendingName = name;
       await createUserWithEmailAndPassword(auth, email, pass).catch(e => {
         if (e.code !== 'auth/email-already-in-use') throw e;
@@ -2765,7 +2769,39 @@ $('#btnInst').onclick = async () => {
   window.instEvt = null; $('#btnInst').hidden = true; ev.prompt();
 };
 $('#btnOut').onclick = async () => { await Promise.race([Promise.all([pushDraft(), pushOff()]), new Promise(f => setTimeout(f, 2000))]); stopSync(); bellOff(); S.cart = []; S.recvCart = []; S.recvLog = []; S.consLog = []; signOut(auth); };
-
+/* ---------- إكمال التسجيل: تأكيد البريد ثم التوقيع. لا يصل الحساب إلى المدير قبلهما ---------- */
+async function regGate(u, p, isNew){
+  const first = !!S.pendingName; auth.languageCode = 'ar';
+  if (first){ await updateProfile(u, { displayName:p.name }); S.pendingName = ''; }   // يُحفظ الاسم إذا أُغلقت الصفحة قبل الإكمال
+  S.profile = p;
+  S.regSave = async () => { if (isNew){ await setDoc(doc(db, 'users', u.uid), { name:p.name, email:u.email, role:'pending', createdAt:serverTimestamp() }); isNew = false; } };
+  $('#loginView').hidden = true; $('#appView').hidden = false; $('#btnSig').hidden = true;
+  $('#uName').textContent = p.name; $('#uStore').textContent = ''; $('#nav').innerHTML = '';
+  const sigStep = () => {
+    $('#main').innerHTML = `<div class="card center"><h2>✍️ الخطوة 2 من 2: التوقيع</h2><p>✅ تم تأكيد بريدك. أضف توقيعك لإكمال التسجيل، فهو إجباري.</p><button class="btn" id="rgSig">✍️ إضافة التوقيع</button></div>`;
+    $('#rgSig').onclick = () => signatureModal(false); signatureModal(false);
+  };
+  if (u.emailVerified) return sigStep();
+  $('#main').innerHTML = `<div class="card center"><h2>📧 الخطوة 1 من 2: تأكيد البريد</h2>
+    <p>افتح الرسالة المرسلة إلى <b class="mono">${esc(u.email)}</b> واضغط الرابط الذي فيها، ثم ارجع إلى هذه الصفحة.</p>
+    <p class="muted">إذا لم تجدها، فابحث في البريد غير المرغوب (Spam / Junk).</p>
+    <div class="row" style="justify-content:center"><button class="btn" id="rgOk">✔ أكّدت بريدي</button><button class="btn ghost" id="rgSend">📨 إرسال الرابط مرة أخرى</button>${isNew ? '<button class="btn ghost" id="rgBad">البريد خطأ؟</button>' : ''}</div></div>`;
+  const send = async () => { try { await sendEmailVerification(u); toast('تم إرسال رابط التأكيد إلى بريدك'); } catch(e){ toast(authErr(e), 'err'); } };
+  let done = false;
+  const check = async () => {
+    await u.reload(); if (done || S.user !== u || !u.emailVerified) return done;
+    done = true; clearInterval(tm); await u.getIdToken(true); sigStep(); return true;
+  };
+  const tm = setInterval(() => { if (S.user !== u) return clearInterval(tm); if (!document.hidden) check().catch(() => {}); }, 5000);
+  $('#rgOk').onclick = e => busy(e.target, async () => { if (!await check()) toast('لم يُؤكَّد البريد بعد. اضغط الرابط الموجود في الرسالة أولاً', 'err'); });
+  $('#rgSend').onclick = e => busy(e.target, send);
+  if ($('#rgBad')) $('#rgBad').onclick = async () => {
+    if (!await ask(`إلغاء التسجيل بالبريد ${u.email} والبدء ببريد آخر؟`)) return;
+    clearInterval(tm); await u.delete().catch(e => console.error(e)); await signOut(auth);
+    $('.tab[data-tab="up"]').click(); $('#lgEmail').value = ''; $('#lgName').value = p.name;
+  };
+  if (first) await send();
+}
 onAuthStateChanged(auth, async u => {
   S.user = u;
   if (!u){ $('#loginView').hidden = false; $('#appView').hidden = true; $('.tab[data-tab="in"]').click(); return; }
@@ -2773,16 +2809,17 @@ onAuthStateChanged(auth, async u => {
     const ref = doc(db, 'users', u.uid);
     let snap = await getDoc(ref);
     if (!snap.exists()){
-      if (!S.pendingName){ await signOut(auth); return toast('هذا الحساب غير مسجل في النظام. استخدم «حساب جديد» لإنشائه', 'err'); }
-      await setDoc(ref, { name:S.pendingName, email:u.email, role:'pending', createdAt:serverTimestamp() });
-      S.pendingName = '';
-      snap = await getDoc(ref);
+      const name = S.pendingName || u.displayName;
+      if (!name){ await signOut(auth); return toast('هذا الحساب غير مسجل في النظام. استخدم «حساب جديد» لإنشائه', 'err'); }
+      return await regGate(u, { name, email:u.email, role:'pending' }, true);
     }
     else if (S.pendingName){   // «حساب جديد» ببريد له حساب في النظام: لا يدخل تلقائياً
       S.pendingName = ''; await signOut(auth);
       return toast('هذا البريد له حساب مسجل. اكتب كلمة المرور واضغط «دخول»', 'err');
     }
-    S.profile = snap.data(); loadDraft();
+    S.profile = snap.data(); S.regSave = null; $('#btnSig').hidden = false;
+    if (S.profile.role === 'pending' && (!u.emailVerified || !S.profile.signature)) return await regGate(u, S.profile, false);
+    loadDraft();
     $('#loginView').hidden = true; $('#appView').hidden = false;
     $('#uName').textContent = S.profile.name || u.email;
     if (S.profile.role === 'pending'){
