@@ -251,7 +251,7 @@ const db = getFirestore(app);
 
 const S = { user:null, profile:null, stores:[], storesById:{}, items:[], itemsById:{}, cart:[], recvCart:[], consCart:[], recvLog:[], consLog:[], page:'' };
 const ROLE_LABEL = { admin:'مدير النظام', central:'أمين المخزن المركزي', head:'رئيس القسم', sub:'أمين مخزن فرعي', pending:'بانتظار التفعيل' };
-const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'], external:['صرف خارجي','info'], rejected:['مرفوض','bad'], returned:['مرفوض — أُعيد للمخزن','info'], destroy_wait:['إتلاف: بانتظار الموافقة','warn'], destroy_ok:['إتلاف: تمت الموافقة','info'], destroy_no:['إتلاف: مرفوض','bad'], destroy_cancel:['إتلاف: ملغى','info'], destroyed:['مُتلف','bad'] };
+const STATUS = { pending:['قيد التسليم','warn'], received:['مستلم','ok'], received_diff:['مستلم مع فروقات','bad'], external:['صرف خارجي','info'], rejected:['مرفوض','bad'], returned:['مرفوض — أُعيد للمخزن','info'], destroy_wait:['إتلاف: بانتظار الموافقة','warn'], destroy_ok:['إتلاف: تمت الموافقة','info'], destroy_no:['إتلاف: مرفوض','bad'], destroy_cancel:['إتلاف: ملغى','info'], destroyed:['مُتلف','bad'], cancelled:['ملغى','info'] };
 /* الصرف الداخلي: جهات غير المخازن الفرعية */
 const EXT = 'EXT';
 /* اسم المخزن الفرعي كما يظهر في إذن الصرف: الخابورة ← العيادة البيطرية بالخابورة */
@@ -873,6 +873,46 @@ function editRecvMove(m, after){
   };
   $('#rmSave').onclick = e => busy(e.target, () => save(false));
   $('#rmDel').onclick = e => busy(e.target, () => save(true));
+}
+/* تعديل إذن الصرف: المدير، أو المخزن الفرعي المرسِل قبل أن يستلمه الطرف الآخر */
+const openTr = t => ['pending', 'external'].includes(t.status);
+const canEditTr = t => t.kind !== 'destroy' && t.status !== 'cancelled' && !t.returnedAt && (isAdmin() || (role() === 'sub' && t.fromStoreId === myStoreId() && openTr(t)));
+/* تعديل صرف داخلي للعيادة: يُصحَّح السجل والرصيد معاً، وتُحفظ القيم الأصلية */
+const canEditOut = m => m.type === 'consume' && !m.void && (isAdmin() || (role() === 'sub' && m.storeId === myStoreId()));
+function editOutMove(m, after){
+  if (!canEditOut(m)) return toast('لا يمكنك تعديل هذه العملية', 'err');
+  const oq = -num(m.qty);
+  openModal(`<h3>✏️ تعديل الصرف</h3>
+    <p><b>${esc(m.itemName)}</b><br><span class="muted">التشغيلة: ${esc(m.batch || '—')} — الانتهاء: ${fmtExp(m.expiry)} — صُرف ${fmtTs(m.at)}</span></p>
+    <div class="grid"><label>الكمية المصروفة فعلياً *<input id="omQty" type="number" min="1" class="inp big" value="${oq}"></label>
+      <label>الغرض *<input id="omNote" class="inp" value="${esc(m.note || '')}"></label></div>
+    <label>سبب التعديل *<input id="omWhy" class="inp" placeholder="مثال: خطأ في كتابة الكمية"></label>
+    <p class="muted">إذا أنقصت الكمية يعود الفرق إلى رصيد المخزن، وإذا زدتها يُخصم الفرق من التشغيلة نفسها. إذا كان الصنف نفسه خطأ، فألغِ الصرف ثم اصرف الصنف الصحيح.</p>
+    <div class="row-end"><button class="btn danger" id="omDel">↩️ إلغاء الصرف وإرجاع الكمية</button><button class="btn ghost" id="omCancel">إغلاق</button><button class="btn" id="omSave">حفظ التعديل</button></div>`);
+  $('#omCancel').onclick = closeModal;
+  const save = async del => {
+    const raw = $('#omQty').value, nq = del ? 0 : Number(raw), note = del ? m.note || '' : $('#omNote').value.trim(), why = $('#omWhy').value.trim();
+    if (!del && (raw === '' || nq <= 0 || !Number.isInteger(nq))) return toast('أدخل كمية صحيحة', 'err');
+    if (!note && !del) return toast('اكتب الغرض من الصرف', 'err');
+    if (!del && nq === oq && note === (m.note || '')) return closeModal();
+    if (!why){ $('#omWhy').focus(); return toast('اكتب سبب التعديل', 'err'); }
+    if (!await ask(del ? `إلغاء صرف ${oq} من «${m.itemName}»؟\nتعود الكمية إلى رصيد المخزن، ويبقى السطر في السجل بعلامة «محذوف».`
+      : nq === oq ? 'حفظ التعديل؟' : `تعديل الكمية من ${oq} إلى ${nq}؟\n${nq < oq ? `تعود ${oq - nq} إلى رصيد المخزن.` : `تُخصم ${nq - oq} من رصيد المخزن.`}`)) return;
+    const ref = doc(db, 'movements', m.id);
+    await runTransaction(db, async tx => {
+      const o = (await tx.get(ref)).data();
+      if (!o || o.void || num(o.editCount) !== num(m.editCount)) throw new Error('تغيّر هذا السطر من جهاز آخر، أعد فتح السجل');
+      const map = new Map();
+      if (nq !== oq) lotChange(map, { storeId:o.storeId, itemId:o.itemId, itemName:o.itemName, unit:S.itemsById[o.itemId]?.unit, batch:o.batch, expiry:o.expiry, delta:oq - nq });
+      const cur = await readLots(tx, map);
+      writeLots(tx, map, cur);
+      tx.update(ref, { qty:0 - nq, note, ...(del ? { void:true } : {}), ...editStamp(why, o.editCount),
+        orig:o.orig || { itemName:o.itemName, batch:o.batch || '', expiry:o.expiry || '', qty:oq, note:o.note || '' } });
+    });
+    closeModal(); await after(); toast(del ? 'تم إلغاء الصرف وعادت الكمية إلى الرصيد' : 'تم حفظ التعديل وتصحيح الرصيد');
+  };
+  $('#omSave').onclick = e => busy(e.target, () => save(false));
+  $('#omDel').onclick = e => busy(e.target, () => save(true));
 }
 /* تعديل تشغيلة من صفحة الأرصدة: تصحيح الجرد أو بيانات التشغيلة والصنف */
 async function editLot(l, after){
@@ -1529,7 +1569,7 @@ function openReceive(t, st){
     await runTransaction(db, async tx => {
       const tRef = doc(db, 'transfers', t.id);
       const ts = await tx.get(tRef);
-      if (!ts.exists() || ts.data().status !== 'pending') throw new Error('هذا الإذن تم استلامه مسبقاً');
+      if (!ts.exists() || ts.data().status !== 'pending' || num(ts.data().editCount) !== num(t.editCount)) throw new Error('عُدّل هذا الإذن أو أُلغي أو استُلم مسبقاً. ارجع وافتح الشحنة من جديد');
       const map = new Map();
       for (const l of lines) if (l.rq > 0) lotChange(map, { storeId:st.id, itemId:l.itemId, itemName:l.itemName, unit:l.unit, batch:l.batch, expiry:l.expiry, delta:l.rq });
       const cur = await readLots(tx, map);
@@ -1964,7 +2004,7 @@ function viewTransfer(t){
     <div class="sig-grid">${Object.entries(sigSlots(t)).map(([k,label]) => { const s = (t.signatures || {})[k]; return `<div class="sig-box"><div class="muted">${label}</div>
       ${s ? `${sigImg(s.img)}<div><b>${esc(s.name)}</b><br><small class="muted">${fmtTs(s.at)}</small></div>`
           : canSign(t, k) ? `<button class="btn sm" data-sign="${k}" style="margin-top:20px">✍️ توقيع</button>` : `<div class="muted" style="margin-top:20px">${(t.external || t.kind === 'destroy') && k === 'receiver' ? 'يوقّع على النسخة المطبوعة' : 'لم يُوقّع بعد'}</div>`}</div>`; }).join('')}</div>
-    <div class="row-end"><button class="btn ghost" id="vClose">إغلاق</button>${role() === 'admin' && !t.returnedAt && t.kind !== 'destroy' ? '<button class="btn ghost" id="vEdit">✏️ تعديل الإذن</button>' : ''}${canReturn(t) ? '<button class="btn" id="vBack">↩️ تأكيد الرجوع</button>' : ''}${t.status === 'destroy_wait' && role() === 'head' ? '<button class="btn danger" id="vNo">🚫 رفض</button><button class="btn" id="vOk">✅ موافقة وتوقيع</button>' : ''}<button class="btn" id="vPrint">🖨️ طباعة</button></div>`);  $('#vClose').onclick = closeModal;
+    <div class="row-end"><button class="btn ghost" id="vClose">إغلاق</button>${canEditTr(t) ? '<button class="btn ghost" id="vEdit">✏️ تعديل الإذن</button>' : ''}${canReturn(t) ? '<button class="btn" id="vBack">↩️ تأكيد الرجوع</button>' : ''}${t.status === 'destroy_wait' && role() === 'head' ? '<button class="btn danger" id="vNo">🚫 رفض</button><button class="btn" id="vOk">✅ موافقة وتوقيع</button>' : ''}<button class="btn" id="vPrint">🖨️ طباعة</button></div>`);  $('#vClose').onclick = closeModal;
   $('#vEdit')?.addEventListener('click', () => editTransfer(t));
   $('#vNo')?.addEventListener('click', () => refuseDestroy(t));
   $('#vOk')?.addEventListener('click', e => busy(e.target, () => approveDestroy(t)));
@@ -1974,7 +2014,7 @@ function viewTransfer(t){
 }
 /* ---------- تعديل إذن الصرف وإعادة إرساله (المدير فقط) ---------- */
 function editTransfer(t){
-  if (role() !== 'admin') return;
+  if (!canEditTr(t)) return toast('لا يمكن تعديل هذا الإذن', 'err');
   const from = t.fromStoreId, to = t.toStoreId;
   const old = (t.lines || []).map(l => ({ ...l }));
   const lines = old.map(l => ({ itemId:l.itemId, itemName:l.itemName, unit:l.unit || '', batch:l.batch || '', expiry:l.expiry || '', qty:num(l.qty) }));
@@ -1990,7 +2030,7 @@ function editTransfer(t){
     <div id="etAdd"></div>
     <label style="margin-top:10px">سبب التعديل *<textarea id="etNote" rows="2"></textarea></label>
     <p class="muted">ستُلغى التوقيعات السابقة لأن محتوى الإذن تغيّر.</p>
-    <div class="row-end"><button class="btn ghost" id="etCancel">إلغاء</button><button class="btn" id="etSave">✔ حفظ وإعادة الإرسال</button></div>`);
+  <div class="row-end">${openTr(t) ? '<button class="btn danger" id="etVoid">↩️ إلغاء الإذن وإرجاع الكميات</button>' : ''}<button class="btn ghost" id="etCancel">رجوع</button><button class="btn" id="etSave">${t.external ? '✔ حفظ التعديل' : '✔ حفظ وإعادة الإرسال'}</button></div>`);
   const draw = () => {
     $('#etLines').innerHTML = lines.length ? `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">الكمية</th><th></th></tr></thead><tbody>
       ${lines.map((l,i) => `<tr><td>${esc(l.itemName)} <small class="muted">${esc(l.unit)}</small></td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)}</td>
@@ -2031,18 +2071,19 @@ function editTransfer(t){
   });
   $('#etFind').addEventListener('change', () => { const it = S.items.find(i => i.name === $('#etFind').value.trim()); if (it) showAdd(it).catch(err => toast(errMsg(err), 'err')); });
   $('#etCancel').onclick = () => viewTransfer(t);
-  $('#etSave').onclick = e => busy(e.target, async () => {
+  const save = async cancel => {
     const note = $('#etNote').value.trim();
     if (!note) return toast('اكتب سبب التعديل', 'err');
-    if (!lines.length) return toast('لا يمكن حفظ إذن بدون بنود', 'err');
-    if (!await ask(t.external ? `حفظ التعديل على الإذن رقم ${t.no}؟` : `حفظ التعديل وإعادة إرسال الإذن رقم ${t.no} إلى «${t.toStoreName}» لتأكيد الاستلام من جديد؟`)) return;
+    if (!cancel && !lines.length) return toast('لا يمكن حفظ إذن بدون بنود', 'err');
+    if (!await ask(cancel ? `إلغاء الإذن رقم ${t.no}؟\nتعود كل كمياته إلى رصيد «${t.fromStoreName}»، ويبقى الإذن محفوظاً بحالة «ملغى».` : t.external ? `حفظ التعديل على الإذن رقم ${t.no}؟` : `حفظ التعديل وإعادة إرسال الإذن رقم ${t.no} إلى «${t.toStoreName}» لتأكيد الاستلام من جديد؟`)) return;
     const ref = doc(db, 'transfers', t.id);
     await runTransaction(db, async tx => {
       const s = await tx.get(ref); if (!s.exists()) throw new Error('الإذن غير موجود');
       const d0 = s.data(), map = new Map();
+      if (d0.status !== t.status || num(d0.editCount) !== num(t.editCount)) throw new Error('تغيّرت حالة هذا الإذن، أعد فتح الصفحة');
       if (d0.returnedAt) throw new Error('أُكّد رجوع أصناف هذا الإذن، فلا يمكن تعديله. أنشئ إذناً جديداً');
       for (const l of d0.lines || []) lotChange(map, { storeId:from, itemId:l.itemId, itemName:l.itemName, unit:l.unit, batch:l.batch, expiry:l.expiry, delta:num(l.qty) });
-      for (const l of lines) lotChange(map, { storeId:from, itemId:l.itemId, itemName:l.itemName, unit:l.unit, batch:l.batch, expiry:l.expiry, delta:-l.qty });
+      for (const l of cancel ? [] : lines) lotChange(map, { storeId:from, itemId:l.itemId, itemName:l.itemName, unit:l.unit, batch:l.batch, expiry:l.expiry, delta:-l.qty });
       if (d0.status !== 'pending') for (const l of d0.lines || []) if (num(l.receivedQty) > 0)
         lotChange(map, { storeId:to, itemId:l.itemId, itemName:l.itemName, unit:l.unit, batch:l.batch, expiry:l.expiry, delta:-num(l.receivedQty) });
       const cur = await readLots(tx, map);
@@ -2054,16 +2095,18 @@ function editTransfer(t){
           : { type:'transfer_in_reverse', storeId:to, storeName:t.toStoreName, fromStoreId:from, itemId:c.itemId, itemName:c.itemName, batch:c.batch, expiry:c.expiry, qty:c.delta, refNo:t.no, note });
       }
       tx.update(ref, {
-        status:t.external ? 'external' : 'pending', lines:lines.map(l => ({ ...l, receivedQty:null })), signatures:{},
+        ...(cancel ? { status:'cancelled' } : { status:t.external ? 'external' : 'pending', lines:lines.map(l => ({ ...l, receivedQty:null })), signatures:{} }),
         receivedBy:null, receivedByName:null, receivedAt:null, receiveNote:'', rejectedBy:null, rejectedByName:null, rejectedAt:null, rejectNote:'',
         editNote:note, editedBy:S.user.uid, editedByName:S.profile.name || '', editedAt:serverTimestamp(), editCount:num(d0.editCount) + 1
       });
     });
-    toast(t.external ? 'تم تعديل الإذن' : 'تم تعديل الإذن وإعادة إرساله لتأكيد الاستلام');
+    toast(cancel ? 'تم إلغاء الإذن وعادت الكميات إلى الرصيد' : t.external ? 'تم تعديل الإذن' : 'تم تعديل الإذن وإعادة إرساله لتأكيد الاستلام');
     const s2 = await getDoc(ref); const nt = { id:s2.id, ...s2.data() };
-    if (S.page === 'transfers') await go('transfers');
+    if (['transfers', 'outlog'].includes(S.page)) await go(S.page);
     viewTransfer(nt);
-  });
+  };
+  $('#etSave').onclick = e => busy(e.target, () => save(false));
+  $('#etVoid')?.addEventListener('click', e => busy(e.target, () => save(true)));
 }
 /* ---------- التوقيع الإلكتروني ---------- */
 const SIG_SLOTS = { sender:'أمين المخزن المركزي (المُسلِّم)', receiver:'أمين المخزن الفرعي (المُستلِم)', approver:'اعتماد رئيس القسم' };
@@ -2071,7 +2114,7 @@ function sigImg(url, cls=''){
   return /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(url || '') ? `<img src="${url}" class="${cls}" alt="توقيع">` : '';
 }
 function canSign(t, slot){
-  if ((t.signatures || {})[slot]) return false;
+ if ((t.signatures || {})[slot] || t.status === 'cancelled') return false;
   if (slot === 'sender') return ['admin','central','sub'].includes(role()) && myStoreId() === t.fromStoreId;
   if (slot === 'receiver') return ['admin','central','sub'].includes(role()) && myStoreId() === t.toStoreId && ['received','received_diff'].includes(t.status);
   if (slot === 'approver' && t.kind === 'destroy') return role() === 'head' && t.status === 'destroyed';   // قبل التنفيذ: التوقيع يتم بالموافقة
@@ -2200,7 +2243,10 @@ async function pageOutLog(){
   let all = [], view = [], sumRows = [];
   let trByNo = {};
   const dest = m => m.type === 'consume' ? (m.toStoreName || '—') : `${m.toStoreName || storeName(m.toStoreId)}${m.refNo ? ' — إذن ' + m.refNo : ''}`;
-  const noteOf = m => m.type === 'consume' ? (m.note || '') : m.type === 'transfer_edit' ? (m.note ? 'سبب التعديل: ' + m.note : '') : trNotes(trByNo[m.refNo]) || m.note || '';
+ const canEd = isAdmin() || isSub;
+  const edBtn = m => canEditOut(m) ? `<button class="btn sm ghost" data-ome="${m.id}">✏️ تعديل</button>`
+    : ['transfer_out', 'return_out', 'external_out'].includes(m.type) && trByNo[m.refNo] && canEditTr(trByNo[m.refNo]) ? `<button class="btn sm ghost" data-ote="${esc(m.refNo)}">✏️ تعديل الإذن</button>` : '';
+  const noteOf = m => m.type === 'consume' ? moveNotes(m) : m.type === 'transfer_edit' ? (m.note ? 'سبب التعديل: ' + m.note : '') : trNotes(trByNo[m.refNo]) || m.note || '';
   const draw = () => {
     const ty = $('#xlType').value, f = $('#xlFrom').value, t = $('#xlTo').value, q = $('#xlQ').value.trim().toLowerCase(), mode = $('#xlMode').value;
         const dm = dateRangeCheck(f, t);
@@ -2226,8 +2272,8 @@ async function pageOutLog(){
         ${sumRows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.unit)}</td><td class="num"><b>${r.qty}</b></td><td class="num">${r.n}</td></tr>`).join('')}
         </tbody></table></div>`;
     } else {
-      $('#xlBody').innerHTML = head + `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>من مخزن</th><th>النوع</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>الجهة / المرجع</th><th>الغرض / الملاحظات</th><th>بواسطة</th></tr></thead><tbody>
-        ${view.map(m => `<tr><td>${fmtTs(m.at)}</td><td>${esc(m.storeName || storeName(m.storeId))}</td><td><span class="badge ${m.type === 'consume' ? 'warn' : 'info'}">${TYPES[m.type]}</span></td><td>${esc(m.itemName)}</td><td class="num"><b>${-num(m.qty)}</b></td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(dest(m))}</td>${noteCell(noteOf(m))}<td>${esc(m.byName || '')}</td></tr>`).join('')}
+      $('#xlBody').innerHTML = head + `<div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>من مخزن</th><th>النوع</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>الجهة / المرجع</th><th>الغرض / الملاحظات</th><th>بواسطة</th>${canEd ? '<th></th>' : ''}</tr></thead><tbody>
+       ${view.map(m => `<tr class="${m.void ? 'row-bad' : ''}"><td>${fmtTs(m.at)}</td><td>${esc(m.storeName || storeName(m.storeId))}</td><td><span class="badge ${m.type === 'consume' ? 'warn' : 'info'}">${TYPES[m.type]}</span></td><td>${esc(m.itemName)}</td><td class="num"><b>${-num(m.qty)}</b></td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(dest(m))}</td>${noteCell(noteOf(m))}<td>${esc(m.byName || '')}</td>${canEd ? `<td>${edBtn(m)}</td>` : ''}</tr>`).join('')}
         </tbody></table></div>`;
     }
   };
@@ -2237,10 +2283,15 @@ async function pageOutLog(){
     const qy = sid === 'ALL'
       ? query(collection(db, 'movements'), where('type', 'in', Object.keys(TYPES)))
       : query(collection(db, 'movements'), where('storeId', '==', sid));
-    const [snap, trs] = await Promise.all([getDocs(qy), isSub ? null : getDocs(collection(db, 'transfers'))]);
-    trByNo = Object.fromEntries((trs?.docs || []).map(d => [d.data().no, d.data()]));
+    const [snap, trs] = await Promise.all([getDocs(qy), getDocs(isSub ? query(collection(db, 'transfers'), where('fromStoreId', '==', sid)) : collection(db, 'transfers'))]);
+    trByNo = Object.fromEntries(trs.docs.map(d => [d.data().no, { id:d.id, ...d.data() }]));
     all = snap.docs.map(d => ({ id:d.id, ...d.data() })).filter(m => TYPES[m.type]).sort((a,b) => tsMs(b.at) - tsMs(a.at));
     draw();
+  };
+  $('#xlBody').onclick = e => {
+    const o = e.target.closest('[data-ome]'), p = e.target.closest('[data-ote]');
+    if (o) editOutMove(all.find(m => m.id === o.dataset.ome), async () => { if ($('#xlBody')) await load(); });
+    if (p) editTransfer(trByNo[p.dataset.ote]);
   };
   $('#xlStore').onchange = () => load().catch(e => toast(errMsg(e), 'err'));
   ['xlType','xlFrom','xlTo','xlQ','xlMode'].forEach(id => $('#' + id).addEventListener('input', draw));
