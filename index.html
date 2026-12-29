@@ -823,15 +823,16 @@ const moveNotes = m => [m.void ? '🗑️ محذوف' : '', m.note, editInfo(m),
   m.orig ? `قبل التعديل: ${m.orig.itemName} — كمية ${m.orig.qty} — تشغيلة ${m.orig.batch || '—'} — انتهاء ${fmtExp(m.orig.expiry)}${m.orig.refNo ? ' — ' + m.orig.refNo : ''}` : ''].filter(Boolean).join('\n');
 /* تعديل سطر استلام من المورد: يُصحَّح السجل والرصيد معاً، وتُحفظ القيم الأصلية */
 function editRecvMove(m, after){
-  if (!isAdmin()) return toast('التعديل لمدير النظام فقط', 'err');
-  openModal(`<h3>✏️ تعديل استلام من المورد</h3>
+  if (!elIn(m) || !editOn('in')) return toast('لا يمكنك تعديل هذه العملية', 'err');
+  const op = m.type === 'opening', lock = isAdmin() ? '' : 'disabled';
+  openModal(`<h3>✏️ ${op ? 'تعديل رصيد افتتاحي' : 'تعديل استلام من المورد'}</h3>
     <div class="grid">
       <label>الصنف *<select id="rmItem">${S.itemsById[m.itemId] ? '' : `<option value="${esc(m.itemId)}">${esc(m.itemName)}</option>`}${S.items.map(i => `<option value="${i.id}" ${i.id === m.itemId ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>
-      <label>الوحدة (للصنف كله)<input id="rmUnit" class="inp" value="${esc(S.itemsById[m.itemId]?.unit || '')}"></label>
+      <label>الوحدة (للصنف كله)<input id="rmUnit" ${lock} class="inp" value="${esc(S.itemsById[m.itemId]?.unit || '')}"></label>
       <label>الكمية المستلمة *<input id="rmQty" type="number" min="1" class="inp big" value="${num(m.qty)}"></label>
       <label>تاريخ الانتهاء *<input id="rmExp" type="date" class="inp" value="${esc(m.expiry || '')}"></label>
       <label>رقم التشغيلة (Batch)<input id="rmBatch" class="inp" dir="ltr" value="${esc(m.batch || '')}"></label>
-      <label>المورد / رقم المستند<input id="rmRef" class="inp" value="${esc(m.refNo || '')}"></label>
+      <label>المورد / رقم المستند<input id="rmRef" ${op ? 'disabled' : ''} class="inp" value="${esc(m.refNo || '')}"></label>
       <label>ملاحظات<input id="rmNote" class="inp" value="${esc(m.note || '')}"></label>
     </div>
     <label>سبب التعديل *<input id="rmWhy" class="inp"></label>
@@ -876,9 +877,39 @@ function editRecvMove(m, after){
 }
 /* تعديل إذن الصرف: المدير، أو المخزن الفرعي المرسِل قبل أن يستلمه الطرف الآخر */
 const openTr = t => ['pending', 'external'].includes(t.status);
-const canEditTr = t => t.kind !== 'destroy' && t.status !== 'cancelled' && !t.returnedAt && (isAdmin() || (role() === 'sub' && t.fromStoreId === myStoreId() && openTr(t)));
+/* المدير يفتح التعديل لكل مخزن فرعي ويغلقه من صفحة «المخازن والمستخدمين». out: الصرف، in: الاستلام */
+const EDK = { out:['editOut', 'سجل الصرف'], in:['editIn', 'سجل الاستلام'] };
+const editOn = k => isAdmin() || S.storesById[myStoreId()]?.[EDK[k][0]] === true;
+const elTr = t => t.kind !== 'destroy' && t.status !== 'cancelled' && !t.returnedAt && (isAdmin() || (role() === 'sub' && t.fromStoreId === myStoreId() && openTr(t)));
+const canEditTr = t => elTr(t) && editOn('out');
+/* سجل الاستلام: المخزن الفرعي يعدّل الرصيد الافتتاحي فقط */
+const elIn = m => !m.void && (m.type === 'receive_supplier' ? isAdmin() : m.type === 'opening' && (isAdmin() || (role() === 'sub' && m.storeId === myStoreId())));
+const askBtn = m => `<button class="btn sm ghost" data-erq="${m.id}">🔒 طلب تعديل</button>`;
+/* التعديل مغلق: طلب إلى المدير، ويصله كإشعار */
+async function editReqModal(kind, m){
+  const old = await getDocs(query(collection(db, 'editReqs'), where('storeId', '==', myStoreId()), where('status', '==', 'open')));
+  if (old.docs.some(d => d.data().kind === kind)) return toast('أرسلت طلباً سابقاً، وما زال بانتظار المدير');
+  const about = `${m.itemName} — الكمية ${Math.abs(num(m.qty))} — تشغيلة ${m.batch || '—'}${m.refNo ? ' — ' + m.refNo : ''}`;
+  openModal(`<h3>🔒 التعديل على ${EDK[kind][1]} مغلق</h3><p>أرسل طلباً إلى مدير النظام ليفتحه لك.</p><p class="muted">العملية: ${esc(about)}</p>
+    <label>ما الخطأ المطلوب تصحيحه؟ *<textarea id="erNote" rows="3" maxlength="300"></textarea></label>
+    <div class="row-end"><button class="btn ghost" id="erNo">إلغاء</button><button class="btn" id="erOk">📨 إرسال الطلب</button></div>`);
+  $('#erNote').focus(); $('#erNo').onclick = closeModal;
+  $('#erOk').onclick = e => busy(e.target, async () => {
+    const note = $('#erNote').value.trim(); if (!note) return toast('اكتب ما الخطأ المطلوب تصحيحه', 'err');
+    await addDoc(collection(db, 'editReqs'), { kind, storeId:myStoreId(), storeName:storeName(myStoreId()), about, note, status:'open', by:S.user.uid, byName:S.profile.name || '', at:serverTimestamp(), updatedAt:serverTimestamp() });
+    closeModal(); toast('تم إرسال الطلب إلى مدير النظام');
+  });
+}
+/* المدير: فتح التعديل أو إغلاقه، مع إنهاء الطلبات المفتوحة لنفس السجل */
+async function setEditOn(storeId, kind, on, reqs){
+  const b = writeBatch(db);
+  b.update(doc(db, 'stores', storeId), { [EDK[kind][0]]:on });
+  if (on) reqs.filter(q => q.storeId === storeId && q.kind === kind).forEach(q => b.update(doc(db, 'editReqs', q.id), { status:'opened', decidedByName:S.profile.name || '', updatedAt:serverTimestamp() }));
+  await b.commit();
+}
 /* تعديل صرف داخلي للعيادة: يُصحَّح السجل والرصيد معاً، وتُحفظ القيم الأصلية */
-const canEditOut = m => m.type === 'consume' && !m.void && (isAdmin() || (role() === 'sub' && m.storeId === myStoreId()));
+const elOut = m => m.type === 'consume' && !m.void && (isAdmin() || (role() === 'sub' && m.storeId === myStoreId()));
+const canEditOut = m => elOut(m) && editOn('out');
 function editOutMove(m, after){
   if (!canEditOut(m)) return toast('لا يمكنك تعديل هذه العملية', 'err');
   const oq = -num(m.qty);
@@ -1237,6 +1268,7 @@ async function pageReceive(){
 }
 /* ---------- 1-ب) سجل الاستلام من المورد (دائم) ---------- */
 async function pageRecvLog(){
+  if (role() === 'sub') await loadStores();   // حالة فتح التعديل
   const isSub = role() === 'sub', refL = isSub ? 'المصدر / رقم الإذن' : 'المورد / المصدر';
   const st = role() === 'head' ? S.stores.find(s => s.type === 'central') : requireStore(isSub ? 'sub' : 'central');
   if (!st){ if (role() === 'head') $('#main').innerHTML = '<div class="card center"><h3>لا يوجد مخزن مركزي</h3></div>'; return; }
@@ -1260,6 +1292,8 @@ async function pageRecvLog(){
   const off = new Set(), same = (a, b) => a.itemId === b.itemId && (a.batch || '') === (b.batch || '') && a.expiry === b.expiry && num(a.qty) === -num(b.qty);
   const sup = all.filter(m => m.type === 'receive_supplier');
   sup.filter(m => num(m.qty) < 0).forEach(n => { off.add(n.id); const p = sup.find(m => num(m.qty) > 0 && !off.has(m.id) && same(m, n)); if (p) off.add(p.id); });
+  const canEd = isAdmin() || isSub;
+  const inBtn = m => !elIn(m) || off.has(m.id) ? '' : editOn('in') ? `<button class="btn sm ghost" data-rme="${m.id}">✏️ تعديل</button>` : askBtn(m);
   const nameOf = m => S.itemsById[m.itemId]?.name || m.itemName, unitOf = m => S.itemsById[m.itemId]?.unit || '';
   let view = [];
   const draw = () => {
@@ -1275,12 +1309,13 @@ async function pageRecvLog(){
     });
     const total = view.reduce((s,m) => s + num(m.qty), 0);
     $('#rlBody').innerHTML = view.length ? `<p class="muted">عدد العمليات: ${view.length} — إجمالي الوحدات: ${total}</p>
-      <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>${refL}</th><th>ملاحظات</th><th>بواسطة</th>${isAdmin() ? '<th></th>' : ''}</tr></thead><tbody>
-      ${view.map(m => `<tr class="${m.void ? 'row-bad' : ''}"><td>${fmtTs(m.at)}</td><td>${esc(nameOf(m))} <small class="muted">${esc(unitOf(m))}</small></td><td class="num">${num(m.qty)}</td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(m.refNo || '')}</td>${noteCell(moveNotes(m))}<td>${esc(m.byName || '')}</td>${isAdmin() ? `<td>${m.void || off.has(m.id) || m.type !== 'receive_supplier' ? '' : `<button class="btn sm ghost" data-rme="${m.id}">✏️ تعديل</button>`}</td>` : ''}</tr>`).join('')}
+      <div class="tbl-wrap"><table class="tbl sm"><thead><tr><th>الوقت</th><th>الصنف</th><th class="num">الكمية</th><th>التشغيلة</th><th>الانتهاء</th><th>${refL}</th><th>ملاحظات</th><th>بواسطة</th>${canEd ? '<th></th>' : ''}</tr></thead><tbody>
+      ${view.map(m => `<tr class="${m.void ? 'row-bad' : ''}"><td>${fmtTs(m.at)}</td><td>${esc(nameOf(m))} <small class="muted">${esc(unitOf(m))}</small></td><td class="num">${num(m.qty)}</td><td>${esc(m.batch || '—')}</td><td>${fmtExp(m.expiry)}</td><td>${esc(m.refNo || '')}</td>${noteCell(moveNotes(m))}<td>${esc(m.byName || '')}</td>${canEd ? `<td>${inBtn(m)}</td>` : ''}</tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">لا توجد عمليات استلام مطابقة</p>';
   };
   draw();
   $('#rlBody').onclick = e => {
+    const q = e.target.closest('[data-erq]'); if (q) return busy(q, () => editReqModal('in', all.find(x => x.id === q.dataset.erq)));
     const b = e.target.closest('[data-rme]'), m = b && all.find(x => x.id === b.dataset.rme); if (!m) return;
     editRecvMove(m, async () => { const s = await getDoc(doc(db, 'movements', m.id)); Object.assign(m, s.data()); if ($('#rlBody')) draw(); });
   };
@@ -2226,6 +2261,7 @@ const d = l.receivedQty != null && l.receivedQty !== l.qty ? `نقص ${l.qty - l
   /* ---------- 5-ب) سجل الصرف (دائم) ---------- */
 async function pageOutLog(){
   const isSub = role() === 'sub';
+  if (isSub) await loadStores();   // حالة فتح التعديل
   if (isSub && !requireStore('sub')) return;
   const TYPES = { transfer_out:'صرف لمخزن فرعي', return_out:'استرجاع للمخزن المركزي', external_out:'صرف داخلي — جهة أخرى', transfer_edit:'تعديل إذن صرف', return_in:'رجوع شحنة إلى المخزن', destroy_out:'إتلاف منتهي الصلاحية', consume:'صرف داخلي' };
   const def = isSub ? myStoreId() : 'ALL';
@@ -2244,8 +2280,12 @@ async function pageOutLog(){
   let trByNo = {};
   const dest = m => m.type === 'consume' ? (m.toStoreName || '—') : `${m.toStoreName || storeName(m.toStoreId)}${m.refNo ? ' — إذن ' + m.refNo : ''}`;
  const canEd = isAdmin() || isSub;
-  const edBtn = m => canEditOut(m) ? `<button class="btn sm ghost" data-ome="${m.id}">✏️ تعديل</button>`
-    : ['transfer_out', 'return_out', 'external_out'].includes(m.type) && trByNo[m.refNo] && canEditTr(trByNo[m.refNo]) ? `<button class="btn sm ghost" data-ote="${esc(m.refNo)}">✏️ تعديل الإذن</button>` : '';
+  const edBtn = m => {
+    const own = elOut(m), tr = ['transfer_out', 'return_out', 'external_out'].includes(m.type) && trByNo[m.refNo];
+    if (!own && !(tr && elTr(tr))) return '';
+    if (!editOn('out')) return askBtn(m);
+    return own ? `<button class="btn sm ghost" data-ome="${m.id}">✏️ تعديل</button>` : `<button class="btn sm ghost" data-ote="${esc(m.refNo)}">✏️ تعديل الإذن</button>`;
+  };
   const noteOf = m => m.type === 'consume' ? moveNotes(m) : m.type === 'transfer_edit' ? (m.note ? 'سبب التعديل: ' + m.note : '') : trNotes(trByNo[m.refNo]) || m.note || '';
   const draw = () => {
     const ty = $('#xlType').value, f = $('#xlFrom').value, t = $('#xlTo').value, q = $('#xlQ').value.trim().toLowerCase(), mode = $('#xlMode').value;
@@ -2289,6 +2329,7 @@ async function pageOutLog(){
     draw();
   };
   $('#xlBody').onclick = e => {
+    const q = e.target.closest('[data-erq]'); if (q) return busy(q, () => editReqModal('out', all.find(m => m.id === q.dataset.erq)));
     const o = e.target.closest('[data-ome]'), p = e.target.closest('[data-ote]');
     if (o) editOutMove(all.find(m => m.id === o.dataset.ome), async () => { if ($('#xlBody')) await load(); });
     if (p) editTransfer(trByNo[p.dataset.ote]);
@@ -2669,18 +2710,22 @@ function editItem(item, after){
 async function pageAdmin(){
   await loadStores();
   const usnap = await getDocs(collection(db, 'users'));
+  const reqs = await getDocs(query(collection(db, 'editReqs'), where('status', '==', 'open'))).then(s => s.docs.map(d => ({ id:d.id, ...d.data() })), e => { console.error('editReqs', e); return []; });
+  const edB = (s, k) => s.type !== 'sub' ? '—' : `<button class="btn sm ${s[EDK[k][0]] ? '' : 'ghost'}" data-edk="${s.id}|${k}">${s[EDK[k][0]] ? '🔓 مفتوح' : '🔒 مغلق'}</button>`;
   const users = usnap.docs.map(d => ({ uid:d.id, ...d.data() }))
     .sort((a,b) => ((a.role === 'pending' ? 0 : 1) - (b.role === 'pending' ? 0 : 1)) || (a.name || '').localeCompare(b.name || '', 'ar'));
   const storeOpts = sel => `<option value="">— بدون —</option>` + S.stores.map(s => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
   $('#main').innerHTML = `
+    ${reqs.length ? `<div class="card"><h2>📨 طلبات فتح التعديل (${reqs.length})</h2>${reqs.map(q => `<div class="tr-card" style="background:#fffbeb"><div><b>${esc(q.storeName)}</b> — ${EDK[q.kind]?.[1] || ''}<br><small class="muted">${fmtTs(q.at)} — ${esc(q.byName || '')}<br>${esc(q.about || '')}</small><br><b>السبب:</b> ${esc(q.note || '')}</div>
+      <div class="row"><button class="btn danger sm" data-eno="${q.id}">رفض</button><button class="btn" data-eok="${q.id}">🔓 فتح التعديل</button></div></div>`).join('')}</div>` : ''}
     <div class="card"><h2>🏬 المخازن</h2>
       <div class="grid"><label>اسم المخزن<input id="stName" class="inp" placeholder="مثال: مخزن ولاية صحم"></label>
       <label>النوع<select id="stType"><option value="sub">مخزن فرعي</option><option value="central">مخزن مركزي</option></select></label>
       <label>&nbsp;<button class="btn" id="stAdd" style="width:100%;margin-top:4px">➕ إضافة مخزن</button></label></div>
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>المخزن</th><th>النوع</th><th>الحالة</th><th></th></tr></thead><tbody>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>المخزن</th><th>النوع</th><th>الحالة</th><th>تعديل الصرف</th><th>تعديل الاستلام</th><th></th></tr></thead><tbody>
       ${S.stores.map(s => `<tr><td><b>${esc(s.name)}</b></td><td>${s.type === 'central' ? '<span class="badge info">مركزي</span>' : 'فرعي'}</td>
         <td>${s.active === false ? '<span class="badge bad">موقوف</span>' : '<span class="badge ok">فعال</span>'}</td>
-        <td><button class="btn sm ghost" data-tog="${s.id}">${s.active === false ? 'تفعيل' : 'إيقاف'}</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">لا توجد مخازن. ابدأ بإضافة المخزن المركزي.</td></tr>'}
+        <td>${edB(s, 'out')}</td><td>${edB(s, 'in')}</td><td><button class="btn sm ghost" data-tog="${s.id}">${s.active === false ? 'تفعيل' : 'إيقاف'}</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">لا توجد مخازن. ابدأ بإضافة المخزن المركزي.</td></tr>'}
       </tbody></table></div></div>
     <div class="card"><h2>👥 المستخدمون والصلاحيات</h2>
       <p class="muted">كل مستخدم جديد يُنشئ حسابه من شاشة الدخول، ثم يظهر هنا «بانتظار التفعيل» لتحديد صلاحيته ومخزنه.</p>
@@ -2698,6 +2743,16 @@ async function pageAdmin(){
   });
   $('#main').onclick = async e => {
     const t = e.target.closest('[data-tog]'), sv = e.target.closest('[data-save]');
+    const ek = e.target.closest('[data-edk]'), eo = e.target.closest('[data-eok]'), en = e.target.closest('[data-eno]');
+    if (ek || eo){
+      const q = eo && reqs.find(x => x.id === eo.dataset.eok), [sid, k] = q ? [q.storeId, q.kind] : ek.dataset.edk.split('|'), on = !!q || !S.storesById[sid][EDK[k][0]];
+      return busy(ek || eo, async () => { await setEditOn(sid, k, on, reqs); await pageAdmin(); toast(`${on ? 'فُتح' : 'أُغلق'} التعديل على ${EDK[k][1]} في «${storeName(sid)}»`); });
+    }
+    if (en){
+      const q = reqs.find(x => x.id === en.dataset.eno);
+      if (!await ask(`رفض طلب «${q.storeName}»؟\nيبقى التعديل كما هو.`, 'رفض الطلب', 'رجوع')) return;
+      return busy(en, async () => { await updateDoc(doc(db, 'editReqs', q.id), { status:'refused', decidedByName:S.profile.name || '', updatedAt:serverTimestamp() }); await pageAdmin(); toast('تم رفض الطلب'); });
+    }
     if (t){
       const s = S.storesById[t.dataset.tog];
       try { await updateDoc(doc(db, 'stores', s.id), { active:s.active === false }); pageAdmin(); } catch(err){ toast(errMsg(err), 'err'); }
@@ -2833,7 +2888,7 @@ $('#btnBell').onclick = () => {
     const b = e.target.closest('[data-bl]'), r = b && bellRows.find(x => x.id === b.dataset.bl); if (!r) return;
     try {
       if (!r.read) await bellRead([r]);
-      if (!r.tr) return;
+      if (!r.tr){ if (isAdmin() && String(r.title).startsWith('📨')) go('admin'); return; }
       const s = await getDoc(doc(db, 'transfers', r.tr));
       if (s.exists()) viewTransfer({ id:s.id, ...s.data() }); else toast('هذا الإذن لم يعد موجوداً', 'err');
     } catch(err){ toast(errMsg(err), 'err'); }
