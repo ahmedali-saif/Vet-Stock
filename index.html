@@ -198,6 +198,7 @@ details.newitem summary{cursor:pointer;font-weight:700;color:var(--pri)}
   </header>
   <nav id="nav"></nav>
   <div id="expWarn" style="max-width:1150px;margin:0 auto;padding:14px 14px 0" hidden></div>
+  <div id="pushWarn" style="max-width:1150px;margin:0 auto;padding:14px 14px 0" hidden></div>
   <main id="main"></main>
 </div>
 
@@ -2710,6 +2711,8 @@ function editItem(item, after){
 async function pageAdmin(){
   await loadStores();
   const usnap = await getDocs(collection(db, 'users'));
+  const devs = await getDocs(collection(db, 'push')).then(s => s.docs.reduce((m, d) => (m[d.data().uid] = (m[d.data().uid] || 0) + 1, m), {}), e => { console.error('push', e); return null; });
+  const pushB = u => u.role === 'pending' || !devs ? '—' : devs[u.uid] ? `<span class="badge ok">🔔 مفعّل${devs[u.uid] > 1 ? ' (' + devs[u.uid] + ' أجهزة)' : ''}</span>` : '<span class="badge bad">🔕 غير مفعّل</span>';
   const reqs = await getDocs(query(collection(db, 'editReqs'), where('status', '==', 'open'))).then(s => s.docs.map(d => ({ id:d.id, ...d.data() })), e => { console.error('editReqs', e); return []; });
   const edB = (s, k) => s.type !== 'sub' ? '—' : `<button class="btn sm ${s[EDK[k][0]] ? '' : 'ghost'}" data-edk="${s.id}|${k}">${s[EDK[k][0]] ? '🔓 مفتوح' : '🔒 مغلق'}</button>`;
   const users = usnap.docs.map(d => ({ uid:d.id, ...d.data() }))
@@ -2729,10 +2732,10 @@ async function pageAdmin(){
       </tbody></table></div></div>
     <div class="card"><h2>👥 المستخدمون والصلاحيات</h2>
       <p class="muted">كل مستخدم جديد يُنشئ حسابه من شاشة الدخول، ثم يظهر هنا «بانتظار التفعيل» لتحديد صلاحيته ومخزنه.</p>
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>الاسم</th><th>البريد</th><th>الصلاحية</th><th>المخزن</th><th></th></tr></thead><tbody>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>الاسم</th><th>البريد</th><th>الصلاحية</th><th>المخزن</th><th>الإشعارات</th><th></th></tr></thead><tbody>
       ${users.map(u => `<tr class="${u.role === 'pending' ? 'row-diff' : ''}"><td><b>${esc(u.name)}</b></td><td class="mono">${esc(u.email)}</td>
         <td><select data-role="${u.uid}">${Object.entries(ROLE_LABEL).map(([k,v]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
-        <td><select data-store="${u.uid}">${storeOpts(u.storeId)}</select></td>
+        <td><select data-store="${u.uid}">${storeOpts(u.storeId)}</select></td><td>${pushB(u)}</td>
         <td><button class="btn sm" data-save="${u.uid}">حفظ</button></td></tr>`).join('')}
       </tbody></table></div></div>`;
   $('#stAdd').onclick = e => busy(e.target, async () => {
@@ -2825,6 +2828,18 @@ function pushBtn(){
   b.hidden = !!pushTok || (!canPush && !isIOS);
   b.textContent = p === 'denied' ? '🔕 الإشعارات محظورة' : p === 'granted' ? '⚠️ إعادة تفعيل الإشعارات' : '🔔 تفعيل الإشعارات';
 }
+/* تنبيه يظهر عند كل دخول حتى تُفعَّل الإشعارات على هذا الجهاز */
+function pushWarn(){
+  const w = $('#pushWarn'), p = canPush ? Notification.permission : ''; w.hidden = !!pushTok; if (pushTok) return;
+  const [t, b] = p === 'denied' ? ['الإشعارات محظورة على هذا الجهاز، فلن يصلك تنبيه بالشحنات والطلبات.', 'كيف أسمح بها؟']
+    : p === 'granted' ? ['تعذر تسجيل هذا الجهاز لاستقبال الإشعارات.', 'إعادة المحاولة']
+    : canPush ? ['لم تفعّل الإشعارات على هذا الجهاز، فلن يصلك تنبيه بالشحنات والطلبات.', '🔔 تفعيل الآن']
+    : isIOS ? ['لتصلك الإشعارات على هذا الجهاز، أضف البرنامج إلى الشاشة الرئيسية أولاً.', 'طريقة التفعيل']
+    : ['هذا المتصفح لا يدعم الإشعارات. افتح البرنامج في Chrome أو Edge.', ''];
+  w.innerHTML = `<div style="background:#e0f2fe;color:#075985;border:1px solid;border-radius:10px;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><b>🔕 ${t}</b><span class="row">${b ? `<button class="btn sm" id="pwOn">${b}</button>` : ''}<button class="btn sm ghost" id="pwNo">لاحقاً</button></span></div>`;
+  if (b) $('#pwOn').onclick = () => $('#btnPush').click();
+  $('#pwNo').onclick = () => w.hidden = true;
+}
 /* يسجّل هذا الجهاز باسم المستخدم الحالي */
 async function pushOn(){
   if (!VAPID_KEY) throw new Error('لم يُضف مفتاح الإشعارات VAPID_KEY في الكود');
@@ -2836,11 +2851,11 @@ async function pushOn(){
 }
 async function pushInit(){
   try { if (canPush && Notification.permission === 'granted') await pushOn(); } catch(e){ console.error('push', e); }
-  pushBtn();
+  pushBtn(); pushWarn();
 }
 /* عند الخروج: لا تصل الإشعارات إلى هذا الجهاز حتى يدخل مستخدم آخر */
 async function pushOff(){
-  const t = pushTok; pushTok = ''; $('#btnPush').hidden = true;
+  const t = pushTok; pushTok = ''; $('#btnPush').hidden = $('#pushWarn').hidden = true;
   if (t) await deleteDoc(doc(db, 'push', t)).catch(e => console.error('push', e));
 }
 $('#btnPush').onclick = async e => {
@@ -2850,7 +2865,7 @@ $('#btnPush').onclick = async e => {
     if (await Notification.requestPermission() !== 'granted') return toast('لم يُسمح بالإشعارات', 'err');
     await pushOn(); toast('تم تفعيل الإشعارات على هذا الجهاز');
   });
-  pushBtn();
+  pushBtn(); pushWarn();
 };
 /* الضغط على الإشعار والبرنامج مفتوح: ينتقل أمين المخزن الفرعي إلى الشحنات، ما لم يكن في منتصف استلام */
 navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.open === 'incoming' && role() === 'head') go('approve'); else if (e.data?.open === 'incoming' && ['sub','central','admin'].includes(role()) && !$('#iLines')) go('incoming'); });
