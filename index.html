@@ -274,13 +274,13 @@ const sigSlots = t => {   // المُسلِّم والمُستلِم حسب نو
 };
 
 /* ---------- حفظ القوائم غير المعتمدة: على الجهاز + مزامنة بين أجهزة المستخدم نفسه ---------- */
-const DRAFT = ['cart','recvCart','dTo','ext','dNote','cartId','recvId','consCart','consPur','consId','consTry','consKind','consTo','consOther','consPerson'];
+const DRAFT = ['cart','recvCart','ext','dNote','cartId','recvId','consCart','consPur','consId','consTry','consKind','consTo','consOther','consPerson'];
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 const DEV = newId();   // معرّف هذه النافذة
 let SY = {};           // last: آخر نسخة، base: رقم آخر نسخة سحابية معروفة، dirty: يوجد ما لم يُرفع
 const draftText = () => JSON.stringify(Object.fromEntries(DRAFT.map(k => [k, S[k]])));
 function fillDraft(d){
-  S.cart = d.cart || []; S.recvCart = d.recvCart || []; S.dTo = d.dTo || ''; S.ext = d.ext || {};
+  S.cart = d.cart || []; S.recvCart = d.recvCart || []; S.ext = d.ext || {};
   S.dNote = d.dNote || ''; S.cartId = d.cartId || ''; S.recvId = d.recvId || '';
   S.consCart = d.consCart || []; S.consPur = d.consPur || ''; S.consId = d.consId || ''; S.consTry = d.consTry || [];
   S.consKind = d.consKind || 'consume'; S.consTo = d.consTo || ''; S.consOther = d.consOther || ''; S.consPerson = d.consPerson || '';
@@ -301,7 +301,7 @@ function saveDraft(){
   clearTimeout(SY.timer); SY.timer = setTimeout(pushDraft, 400);
 }
 function loadDraft(){
-  stopSync();
+  stopSync(); S.dTo = '';   // المخزن المستلم يُختار من جديد بعد كل تحديث
   let d = {}; try { d = JSON.parse(localStorage.getItem('draft_' + S.user.uid)) || {}; } catch(e){}
   SY = { base:num(d._base), dirty:d._dirty ?? !!(d.cart?.length || d.recvCart?.length), cloud:null };
   fillDraft(d);
@@ -1465,10 +1465,10 @@ async function pageDispatch(){
       return { id:tRef.id, no };
     });
     if (!res){ await alreadyDone('cart', 'cartId'); if ($('#dCart')) drawCart(); return; }
-    S.cart = []; S.dNote = ''; if (isExt) S.ext = {};
+    S.cart = []; S.dNote = ''; S.dTo = ''; if (isExt) S.ext = {};
     saveDraft();
     if (!$('#dCart')) return toast('تم اعتماد إذن الصرف رقم ' + res.no);
-    drawCart(); $('#dNote').value = '';
+    drawCart(); $('#dNote').value = ''; $('#dTo').value = ''; syncExt();
     if (isExt){ $$('[data-ext]').forEach(i => i.value = ''); }
     toast('تم اعتماد إذن الصرف رقم ' + res.no);
     $('#dDone').innerHTML = `<div class="success">✅ تم إنشاء إذن الصرف رقم <b>${res.no}</b> إلى «${esc(toName)}». ${isExt ? 'اطبع الإذن ليوقّعه المستلم.' : 'حالته «قيد التسليم» إلى أن يؤكد المخزن الفرعي الاستلام.'}
