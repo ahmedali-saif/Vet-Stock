@@ -2287,13 +2287,34 @@ async function pageOutLog(){
     if (!editOn('out')) return askBtn(m);
     return own ? `<button class="btn sm ghost" data-ome="${m.id}">✏️ تعديل</button>` : `<button class="btn sm ghost" data-ote="${esc(m.refNo)}">✏️ تعديل الإذن</button>`;
   };
-  const noteOf = m => m.type === 'consume' ? moveNotes(m) : m.type === 'transfer_edit' ? (m.note ? 'سبب التعديل: ' + m.note : '') : trNotes(trByNo[m.refNo]) || m.note || '';
+  /* تعديلات الإذن تُدمج في سطر الصرف الأصلي: الكمية الحالية + الكمية السابقة والسبب */
+  const foldEdits = rows => {
+    const OUT = ['transfer_out', 'return_out', 'external_out'], base = {}, typeOf = {}, out = [];
+    const key = m => `${m.refNo}|${lotId(m.storeId, m.itemId, m.batch, m.expiry)}`;
+    for (const m of rows.sort((a,b) => tsMs(a.at) - tsMs(b.at))){
+      const isEdit = m.type === 'transfer_edit', b = base[key(m)];
+      if (isEdit && b){
+        const was = -num(b.qty); b.qty = num(b.qty) + num(m.qty);
+        const now = -b.qty; b.void = now === 0;
+        (b.edits ||= []).push(`✏️ ${now === 0 ? `أُلغي صرفه، وكانت الكمية ${was}` : `عُدّلت الكمية من ${was} إلى ${now}`} — ${fmtTs(m.at)} — ${m.byName || ''}\nسبب التعديل: ${m.note || '—'}`);
+        continue;
+      }
+      if (isEdit && typeOf[m.refNo]){   // صنف أُضيف إلى الإذن عند تعديله
+        m.type = typeOf[m.refNo]; m.edits = [`➕ أُضيف عند تعديل الإذن\nسبب التعديل: ${m.note || '—'}`]; m.note = '';
+      }
+      if (OUT.includes(m.type)){ typeOf[m.refNo] = m.type; base[key(m)] ||= m; }
+      out.push(m);
+    }
+    return out;
+  };
+  const noteOf = m => m.type === 'consume' ? moveNotes(m) : m.type === 'transfer_edit' ? (m.note ? 'سبب التعديل: ' + m.note : '')
+    : [trNotes(trByNo[m.refNo] && { ...trByNo[m.refNo], editNote:'' }) || m.note, ...(m.edits || [])].filter(Boolean).join('\n');
   const draw = () => {
     const ty = $('#xlType').value, f = $('#xlFrom').value, t = $('#xlTo').value, q = $('#xlQ').value.trim().toLowerCase(), mode = $('#xlMode').value;
         const dm = dateRangeCheck(f, t);
     if (dm){ view = []; sumRows = []; $('#xlBody').innerHTML = `<p class="badge warn">⚠️ ${dm}</p>`; return; }
     view = all.filter(m => {
-      if (ty && m.type !== ty) return false;
+      if (ty && m.type !== ty && !(ty === 'transfer_edit' && m.edits)) return false;
       const d = m.at?.toDate ? m.at.toDate().toLocaleDateString('en-CA') : '';
       if (f && d < f) return false;
       if (t && d > t) return false;
@@ -2326,7 +2347,7 @@ async function pageOutLog(){
       : query(collection(db, 'movements'), where('storeId', '==', sid));
     const [snap, trs] = await Promise.all([getDocs(qy), getDocs(isSub ? query(collection(db, 'transfers'), where('fromStoreId', '==', sid)) : collection(db, 'transfers'))]);
     trByNo = Object.fromEntries(trs.docs.map(d => [d.data().no, { id:d.id, ...d.data() }]));
-    all = snap.docs.map(d => ({ id:d.id, ...d.data() })).filter(m => TYPES[m.type]).sort((a,b) => tsMs(b.at) - tsMs(a.at));
+    all = foldEdits(snap.docs.map(d => ({ id:d.id, ...d.data() })).filter(m => TYPES[m.type])).sort((a,b) => tsMs(b.at) - tsMs(a.at));
     draw();
   };
   $('#xlBody').onclick = e => {
