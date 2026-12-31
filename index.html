@@ -1737,8 +1737,8 @@ async function pageConsume(){
     <div class="card"><h2>📤 الصرف من ${esc(st.name)}</h2>
       <p class="muted">اختر الأصناف، ثم اكتب الكميات، ثم حدّد نوع الصرف والجهة، وأكّد مرة واحدة.</p>
       ${scanBoxHTML('cScan')}
-      <button class="btn" id="cMulti" style="width:100%">☑️ اختيار عدة أصناف من القائمة</button></div>
-    <div class="card"><h3>📝 قائمة الصرف</h3><div id="cCart"></div><p class="muted" id="cSum"></p>
+      <button class="btn" id="cMulti" style="width:100%">☑️ اختيار عدة أصناف من القائمة</button>${xqHTML()}</div>
+    <div class="card"><h3>📝 قائمة الصرف</h3>${findHTML}<div id="cCart"></div><p class="muted" id="cSum"></p>
       <div class="grid"><label>نوع الصرف *<select id="cKind">${Object.entries(KINDS).map(([k,v]) => `<option value="${k}" ${S.consKind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         <div id="cDest" style="display:contents"></div></div>
       <label style="margin-top:10px"><span id="cPurL"></span><input id="cPur" class="inp" list="cPurList" autocomplete="off" value="${esc(S.consPur || '')}"></label><datalist id="cPurList">${purH.opts()}</datalist>
@@ -1787,18 +1787,23 @@ async function pageConsume(){
       ${S.consCart.map((l,i) => `<tr><td><b>${esc(S.itemsById[l.itemId]?.name || l.name)}</b> <small class="muted">${esc(S.itemsById[l.itemId]?.unit || '')}</small></td><td class="num">${avail(l.itemId)}</td><td>${fmtExp(nearest(l.itemId))} ${expBadge(nearest(l.itemId))}</td>
         <td class="num"><input type="number" min="1" inputmode="numeric" class="inp" style="width:95px;text-align:center;font-weight:700" data-cq="${i}" value="${l.qty ?? ''}"><br><small style="color:var(--bad)" data-cerr="${i}"></small></td>
         <td><button class="btn sm danger" data-cd="${i}">حذف</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">القائمة فارغة. امسح الأصناف أو اخترها من القائمة.</p>';
-    sum();
+    sum(); findRows('#cCart');
   };
   const addItems = ids => {
     for (const id of ids) if (!S.consCart.some(l => l.itemId === id)) S.consCart.push({ itemId:id, name:S.itemsById[id]?.name || '', qty:null });
     drawCart();
   };
-  const focusQty = i => { const e = $(`[data-cq="${i}"]`); if (e){ e.focus(); e.select(); e.scrollIntoView({ block:'center' }); } };
+  const focusQty = i => { const e = $(`[data-cq="${i}"]`); if (e){ if (e.closest('tr').hidden){ $('#lsQ').value = ''; findRows('#cCart'); } e.focus(); e.select(); e.scrollIntoView({ block:'center' }); } };
   drawCart(); drawLog();
   $('#cCart').oninput = e => { const q = e.target.closest('[data-cq]'); if (!q) return; S.consCart[+q.dataset.cq].qty = q.value === '' ? null : Number(q.value); saveDraft(); sum(); };
-  $('#cCart').onkeydown = e => { const q = e.target.closest('[data-cq]'); if (q && e.key === 'Enter'){ e.preventDefault(); const n = +q.dataset.cq + 1; n < S.consCart.length ? focusQty(n) : $('#cPur').focus(); } };
+  $('#cCart').onkeydown = e => { const q = e.target.closest('[data-cq]'); if (q && e.key === 'Enter'){ e.preventDefault(); if ($('#lsQ').value) return $('#lsQ').select(); const n = +q.dataset.cq + 1; n < S.consCart.length ? focusQty(n) : $('#cPur').focus(); } };
   $('#cCart').onclick = e => { const d = e.target.closest('[data-cd]'); if (d){ S.consCart.splice(+d.dataset.cd, 1); drawCart(); } };
   $('#cPur').oninput = () => { S.consPur = $('#cPur').value; saveDraft(); };
+    $('#lsQ').oninput = () => findRows('#cCart');
+  bindXq(async () => { lots = await getLots(st.id); return avail; }, () => new Set(S.consCart.map(l => l.itemId)), list => {
+    for (const { it, qty } of list){ const ex = S.consCart.find(l => l.itemId === it.id); if (ex) ex.qty = qty; else S.consCart.push({ itemId:it.id, name:it.name, qty }); }
+    drawCart();
+  });
   $('#cClear').onclick = async () => { if (S.consCart.length && await ask('تفريغ قائمة الصرف؟')){ S.consCart = []; drawCart(); } };
   /* اختيار عدة أصناف: يعرض المتوفر فقط */
   $('#cMulti').onclick = () => {
