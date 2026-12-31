@@ -1141,7 +1141,88 @@ async function importStock(file, storeId, done, direct){
     closeModal(); done(); toast(`أضيف ${n} سطر إلى قائمة المراجعة. راجعها ثم اضغط «اعتماد الاستلام»`);
   });
 }
-
+/* ---------- قائمة الصرف: إضافة من Excel (الصنف + الكمية) والبحث داخل القائمة ---------- */
+const xqHTML = () => `<div class="row" style="margin-top:8px"><button class="btn ghost" id="xqBtn" style="flex:1">📂 إضافة قائمة من Excel (الصنف والكمية)</button>
+  <button class="btn ghost" id="xqTpl">⬇ نموذج بالمتوفر</button><input type="file" id="xqFile" accept=".xlsx,.xls" hidden></div>`;
+/* getAvail: ترجع دالة المتاح لكل صنف. inCart: أصناف القائمة الحالية. add: تستلم [{ it, qty }] */
+function bindXq(getAvail, inCart, add){
+  $('#xqTpl').onclick = e => busy(e.target, async () => {
+    const av = await getAvail(), list = S.items.filter(i => av(i.id) > 0);
+    if (!list.length) return toast('لا توجد أصناف متوفرة في المخزن', 'err');
+    await loadXLSX();
+    const ws = XLSX.utils.aoa_to_sheet([['الصنف','الوحدة','الكمية'], ...list.map(i => [i.name, i.unit || '', ''])]);
+    ws['!cols'] = [{ wch:45 }, { wch:12 }, { wch:10 }];
+    const wb = XLSX.utils.book_new(); wb.Workbook = { Views:[{ RTL:true }] };
+    XLSX.utils.book_append_sheet(wb, ws, 'الصرف'); XLSX.writeFile(wb, 'نموذج-قائمة-الصرف.xlsx');
+  });
+  $('#xqBtn').onclick = () => $('#xqFile').click();
+  $('#xqFile').onchange = () => { const f = $('#xqFile').files[0]; $('#xqFile').value = ''; if (f) busy($('#xqBtn'), async () => importQty(f, await getAvail(), inCart(), add)); };
+}
+async function importQty(file, av, inCart, add){
+  await loadXLSX();
+  const wb = XLSX.read(await file.arrayBuffer(), { cellNF:true, cellText:true });
+  const byName = {}; S.items.forEach(i => { const k = normName(i.name); byName[k] = k in byName ? null : i; });
+  const COLS = { name:'عمود الصنف *', qty:'عمود الكمية *' }, choice = {};
+  let rows, g, good, bad, zero, ok, cap = false;
+  openModal(`<h3>📂 إضافة قائمة من Excel</h3>
+    ${wb.SheetNames.length > 1 ? `<label>ورقة العمل<select id="xqSheet">${wb.SheetNames.map((n, i) => `<option value="${i}">${esc(n)}</option>`).join('')}</select></label>` : ''}
+    <div class="grid" id="xqMap"></div><div id="xqBody"></div>
+    <div class="row-end"><button class="btn ghost" id="xqCancel">إلغاء</button><button class="btn" id="xqOk"></button></div>`);
+  const itemOf = k => byName[k] || S.itemsById[choice[k]];
+  const draw = () => {
+    const sum = new Map(), unk = Object.values(Object.fromEntries(good.filter(l => !byName[l.key]).map(l => [l.key, l])));
+    for (const l of good){ const it = itemOf(l.key); if (it) sum.set(it.id, (sum.get(it.id) || 0) + l.qty); }   // الصنف المكرر تُجمع كمياته
+    const all = [...sum].map(([id, qty]) => ({ it:S.itemsById[id], qty, max:av(id) })), low = all.filter(x => x.qty > x.max);
+    ok = all.map(x => x.qty <= x.max ? x : { ...x, qty:cap ? x.max : 0 }).filter(x => x.qty > 0);
+    const rep = ok.filter(x => inCart.has(x.it.id)).length, tbl = (h, b) => `<div class="tbl-wrap" style="max-height:220px;overflow:auto"><table class="tbl sm"><thead><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr></thead><tbody>${b}</tbody></table></div>`;
+    const opts = `<option value="">— اختر الصنف —</option><option value="SKIP">تجاهل</option>${S.items.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join('')}`;
+    $('#xqBody').innerHTML = `${zero ? `<p class="muted">تُجوهل ${zero} سطر بدون كمية.</p>` : ''}
+      ${rep ? `<p class="badge warn">⚠️ ${rep} صنف موجود في القائمة، ستُستبدل كميته بكمية الملف</p>` : ''}
+      ${unk.length ? `<h4 style="margin:12px 0 6px">أسماء غير مطابقة: اختر الصنف الصحيح</h4>` + tbl(['الاسم في الملف','الكمية','الصنف في النظام'], unk.map((l, i) => `<tr><td>${esc(l.name)}</td><td class="num">${good.filter(x => x.key === l.key).reduce((s, x) => s + x.qty, 0)}</td><td><select data-xu="${i}">${opts}</select></td></tr>`).join('')) : ''}
+      ${low.length ? `<h4 style="margin:12px 0 6px">كميات أكبر من المتاح</h4>` + tbl(['الصنف','المطلوب','المتاح'], low.map(x => `<tr class="row-bad"><td>${esc(x.it.name)}</td><td class="num">${x.qty}</td><td class="num">${x.max}</td></tr>`).join(''))
+        + `<label class="row" style="margin:8px 0;cursor:pointer"><input type="checkbox" id="xqCap" ${cap ? 'checked' : ''}> أضف المتاح فقط من هذه الأصناف (وإلا فلن تُضاف)</label>` : ''}
+      ${bad.length ? `<h4 style="margin:12px 0 6px">أسطر لن تُضاف</h4>` + tbl(['السطر','الصنف','السبب'], bad.map(b => `<tr><td>${b[0]}</td><td>${esc(b[1])}</td><td>${b[2]}</td></tr>`).join('')) : ''}
+      ${ok.length ? `<h4 style="margin:12px 0 6px">ستُضاف إلى القائمة</h4>` + tbl(['الصنف','الكمية','المتاح'], ok.map(x => `<tr><td>${esc(x.it.name)}</td><td class="num"><b>${x.qty}</b></td><td class="num">${x.max}</td></tr>`).join('')) : ''}`;
+    $$('[data-xu]').forEach(s => { const k = unk[+s.dataset.xu].key; s.value = choice[k] || ''; s.onchange = () => { choice[k] = s.value; draw(); }; });
+    if ($('#xqCap')) $('#xqCap').onchange = e => { cap = e.target.checked; draw(); };
+    $('#xqOk').textContent = `➕ إضافة ${ok.length} صنف`; $('#xqOk').disabled = !ok.length;
+  };
+  const parse = () => {
+    good = []; bad = []; zero = 0;
+    if (g.map.name == null || g.map.qty == null){ ok = []; $('#xqBody').innerHTML = '<p class="badge warn">حدد عمود الصنف وعمود الكمية</p>'; $('#xqOk').textContent = '➕ إضافة'; $('#xqOk').disabled = true; return; }
+    for (const r of rows.slice(g.head + 1)){
+      const name = cellText(r[g.map.name]).replace(/\s+/g, ' '), qty = cellQty(r[g.map.qty]);
+      if (!name && !qty) continue;
+      if (qty === 0){ zero++; continue; }
+      const why = !name ? 'بدون اسم صنف' : !(qty > 0) || !Number.isInteger(qty) ? 'كمية غير صحيحة' : '';
+      if (why) bad.push([r.no, name, why]); else good.push({ key:normName(name), name, qty });
+    }
+    draw();
+  };
+  const setSheet = i => {
+    rows = sheetCells(wb.Sheets[wb.SheetNames[i]]); g = guessCols(rows);
+    const head = rows[g.head] || [];
+    $('#xqMap').innerHTML = Object.entries(COLS).map(([k, l]) => `<label>${l}<select data-xm="${k}"><option value="">— اختر —</option>${head.map((c, j) => `<option value="${j}" ${g.map[k] === j ? 'selected' : ''}>${esc(cellText(c) || 'عمود ' + XLSX.utils.encode_col(j))}</option>`).join('')}</select></label>`).join('');
+    $$('[data-xm]').forEach(s => s.onchange = () => { g.map[s.dataset.xm] = s.value === '' ? undefined : +s.value; parse(); });
+    parse();
+  };
+  if ($('#xqSheet')) $('#xqSheet').onchange = e => setSheet(+e.target.value);
+  setSheet(0);
+  $('#xqCancel').onclick = closeModal;
+  $('#xqOk').onclick = async () => {
+    const left = $$('[data-xu]').filter(s => !s.value).length;
+    if (left && !await ask(`يوجد ${left} اسم لم تحدد صنفه ولن يُضاف. هل تريد المتابعة؟`)) return;
+    const list = ok; closeModal(); add(list); toast(`أضيف ${list.length} صنف إلى قائمة الصرف`);
+  };
+}
+/* البحث داخل القائمة: يخفي السطور غير المطابقة فقط ولا يحذفها */
+const findHTML = `<input id="lsQ" class="inp" placeholder="🔍 بحث في القائمة: الصنف / التشغيلة..." autocomplete="off" style="margin-bottom:8px" hidden><p class="muted" id="lsNo" hidden>لا توجد نتائج مطابقة في القائمة</p>`;
+function findRows(box){
+  const inp = $('#lsQ'), trs = $$(box + ' tbody tr'), q = normName(inp.value); let n = 0;
+  inp.hidden = !trs.length; if (!trs.length) inp.value = '';
+  trs.forEach(tr => { const hit = !trs.length || !q || normName([...tr.cells].slice(0, -1).map(c => c.textContent).join(' ')).includes(q); tr.hidden = !hit; if (hit) n++; });
+  $('#lsNo').hidden = !trs.length || n > 0;
+}
 /* ---------- 1) استلام من المورد (المخزن المركزي) ---------- */
 async function pageReceive(){
   const st = requireStore('central'); if (!st) return;
@@ -1341,9 +1422,10 @@ async function pageDispatch(){
       <div id="dExt" class="item-card" style="margin-bottom:12px" hidden><b>بيانات الجهة المصروف إليها</b>
         <div class="grid">${Object.entries(EXT_FIELDS).map(([k,l]) => `<label>${l} *<input data-ext="${k}" class="inp" value="${esc(S.ext?.[k] || '')}"></label>`).join('')}</div></div>
       ${scanBoxHTML('dScan')}
+      ${xqHTML()}
       <div id="dItem"></div>
     </div>
-    <div class="card"><h3>قائمة الصرف</h3><div id="dCart"></div>
+    <div class="card"><h3>قائمة الصرف</h3>${findHTML}<div id="dCart"></div>
       <label style="margin-top:10px">ملاحظات<textarea id="dNote" rows="2">${esc(S.dNote || '')}</textarea></label>
       <div class="row-end"><button class="btn ghost" id="dClear">تفريغ القائمة</button><button class="btn" id="dCommit">✔ اعتماد الصرف وإنشاء الإذن</button></div>
       <div id="dDone"></div>
@@ -1359,6 +1441,7 @@ async function pageDispatch(){
     $('#dCart').innerHTML = S.cart.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>الصنف</th><th>التشغيلة</th><th>الانتهاء</th><th class="num">الكمية</th><th></th></tr></thead><tbody>
       ${S.cart.map((l,i) => `<tr><td>${i+1}</td><td>${esc(l.itemName)} <small class="muted">${esc(l.unit || '')}</small></td><td>${esc(l.batch || '—')}</td><td>${fmtExp(l.expiry)} ${expBadge(l.expiry)}</td><td class="num"><b>${l.qty}</b></td><td class="row"><button class="btn sm ghost" data-edq="${i}">تعديل</button><button class="btn sm danger" data-del="${i}">حذف</button></td></tr>`).join('')}
     </tbody></table></div><p class="muted">عدد البنود: ${S.cart.length} — إجمالي الوحدات: ${S.cart.reduce((s,l) => s + l.qty, 0)}</p>` : '<p class="muted">القائمة فارغة. امسح الأصناف لإضافتها.</p>';
+    findRows('#dCart');
   };
   drawCart();
   S.redraw = () => {
@@ -1390,6 +1473,14 @@ async function pageDispatch(){
       };
     }
   };
+    $('#lsQ').oninput = () => findRows('#dCart');
+  let xLots = [];
+  bindXq(async () => { xLots = await getLots(st.id); return id => availableOf(xLots.filter(l => l.itemId === id)); }, () => new Set(S.cart.map(l => l.itemId)), list => {
+    const ids = new Set(list.map(x => x.it.id)); S.cart = S.cart.filter(l => !ids.has(l.itemId));
+    for (const { it, qty } of list) for (const x of allocate(xLots.filter(l => l.itemId === it.id), qty).lines)
+      S.cart.push({ lotId:x.lot.id, itemId:it.id, itemName:it.name, unit:it.unit || '', batch:x.lot.batch || '', expiry:x.lot.expiry || '', qty:x.qty });
+    $('#dItem').innerHTML = ''; drawCart();
+  });
   $('#dClear').onclick = async () => { if (S.cart.length && await ask('تفريغ قائمة الصرف؟')){ S.cart = []; drawCart(); } };
 
   const showItem = async item => {
